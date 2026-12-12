@@ -1,5 +1,11 @@
 # KiCad_MCP
 
+> **This fork is no longer needed.** Its Linux and Flatpak support and the
+> schematic fixes of this branch were merged into the original repository in
+> [skfine24/KiCad_MCP#4](https://github.com/skfine24/KiCad_MCP/pull/4)
+> (2026-12-12). Please use [skfine24/KiCad_MCP](https://github.com/skfine24/KiCad_MCP).
+> The tag `v0.9.5-fork.1` stays here, so existing installs keep working.
+
 MCP (Model Context Protocol) server for KiCad 10, built on the official
 `kicad-python` bindings and `kicad-cli`. One server covers the whole
 design-to-order loop: schematic analysis, netlist connectivity, ERC/DRC
