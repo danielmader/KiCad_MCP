@@ -742,7 +742,7 @@ def drc_fix_plan(pcb: Path, schematic: Path | None = None) -> dict:
         )
     mechanical = result.get("mechanical") or {}
     mechanical_summary = mechanical.get("summary") or {}
-    edge_count = int(mechanical_summary.get("edge_clearance_violation_count") or 0)
+    edge_count = int(mechanical_summary.get("edge_clearance_unintended_count") or 0)
     if edge_count:
         findings.append(
             {

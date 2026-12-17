@@ -289,7 +289,17 @@ def evaluate_candidate(
         "inductance": "inductor",
         "inductor": "inductor",
     }.get(expected_kind, expected_kind)
-    if expected_kind:
+    if expected_kind == "ferrite":
+        if "ferrite" not in text.lower() and inferred_kind != "inductor":
+            return False, "category_mismatch", {"expected": "ferrite", "found": inferred_kind}
+        if value is not None:
+            actual = parse_quantities(text, "resistance") + _parameter_values(candidate, "resistance")
+            details["resistance"] = actual[:5]
+            if not actual:
+                return False, "resistance_unknown", {"expected": value}
+            if not any(_same_value(item, value) for item in actual):
+                return False, "resistance_mismatch", {"expected": value, "found": actual[:5]}
+    elif expected_kind:
         if expected_kind in ("resistor", "capacitor", "inductor"):
             if inferred_kind and inferred_kind != expected_kind:
                 return False, "category_mismatch", {"expected": expected_kind, "found": inferred_kind}
@@ -318,7 +328,7 @@ def evaluate_candidate(
         if not any(_same_value(actual_value, wanted) for actual_value in actual):
             return False, f"{quantity_kind}_mismatch", {"expected": wanted, "found": actual[:5]}
 
-    if value is not None and value_kind:
+    if value is not None and value_kind and expected_kind != "ferrite":
         quantity_kind = {"resistor": "resistance", "capacitor": "capacitance", "inductor": "inductance"}[value_kind]
         actual = parse_quantities(text, quantity_kind) + _parameter_values(candidate, quantity_kind)
         details[quantity_kind] = actual[:5]

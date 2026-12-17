@@ -296,6 +296,55 @@ def test_generic_non_passive_never_selects_candidate():
     assert selected is None and status == "needs_review"
 
 
+def test_value_like_schematic_values_are_not_mpns():
+    for value in ("0.47u", "24n", "2.7n", "1.5p", "22p", "8.2n", "2.2n", "4.7p", "560k", "40MHz", "16MHz", "600R", "5A"):
+        assert sourcing._value_as_mpn(value) is None, value
+    # Real part numbers must still be detected as MPN candidates.
+    for value in ("TPS63802DLAR", "ESP32-S3FH4R2", "INA181A3IDBVR", "BLM18KG601SN1D"):
+        assert sourcing._value_as_mpn(value) == value, value
+    components = [
+        _component("C1", "0.47u", "Capacitor_SMD:C_0402_1005Metric"),
+        _component("L2", "0.47u", "Inductor_SMD:L_0603_1608Metric"),
+        _component("C22", "22p", "Capacitor_SMD:C_0402_1005Metric"),
+        _component("Y1", "40MHz", "Crystal:Crystal_SMD_3225-4Pin_3.2x2.5mm"),
+        _component("FB1", "600R", "Inductor_SMD:L_0603_1608Metric"),
+    ]
+    groups = sourcing._group_components(components)
+    assert all(group["mpn"] is None for group in groups)
+
+
+def test_ferrite_bead_impedance_matching():
+    group = {
+        "refs": ["FB1"],
+        "lcsc_code": None,
+        "mpn": None,
+        "package": "0603",
+        "value": "600R",
+        "footprint": "Inductor_SMD:L_0603_1608Metric",
+    }
+    wrong = {
+        "code": "C14709",
+        "model": "BLM18PG121SN1D",
+        "stock": 100,
+        "package": "0603",
+        "description": "120Ω ±25% 0603 Ferrite Bead",
+        "catalog": "Ferrite Beads",
+    }
+    good = {
+        "code": "C85833",
+        "model": "BLM18KG601SN1D",
+        "stock": 100,
+        "package": "0603",
+        "description": "600Ω ±25% 0603 Ferrite Bead",
+        "catalog": "Ferrite Beads",
+    }
+    selected, status, _ = sourcing._select_candidate([wrong, good], group)
+    assert selected["code"] == "C85833"
+    assert status == "orderable"
+    selected, status, _ = sourcing._select_candidate([wrong], group)
+    assert selected is None and status == "needs_review"
+
+
 def test_candidate_checks_include_reason_codes():
     group = {
         "refs": ["R3"],

@@ -128,6 +128,28 @@ def test_drc_delta_helper(tmp_path):
     assert delta["new_violations"][0]["type"] == "silk_over_pad"
 
 
+def test_drc_fix_plan_ignores_intended_edge_overhang(monkeypatch):
+    fake = {
+        "summary": {},
+        "drc": {"violations": []},
+        "silk": {"summary": {}},
+        "gnd_islands": {"summary": {"isolated_with_pads_count": 0}},
+        "copper_slivers": {"sliver_count": 0},
+        "keepout": {"violation_count": 0},
+        "duplicate_tracks": {"summary": {"actionable": {"actionable_count": 0}}},
+        "mechanical": {
+            "summary": {
+                "edge_clearance_violation_count": 5,
+                "edge_clearance_intended_count": 5,
+                "edge_clearance_unintended_count": 0,
+            }
+        },
+    }
+    monkeypatch.setattr(validation, "board_validate", lambda *args, **kwargs: fake)
+    result = validation.drc_fix_plan(PCB, SCH)
+    assert not [f for f in result["findings"] if f["type"] == "edge_clearance"]
+
+
 def test_silk_batch_ops_dry_run_and_post_validation(tmp_path):
     pcb, sch = _copy_project(tmp_path, include_project=True, name="silk")
     ref = board_parser.read_board(pcb)["footprints"][0]["reference"]

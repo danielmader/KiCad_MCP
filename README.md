@@ -10,11 +10,25 @@ IC Mart, LCSC)**.
 
 Repository: https://github.com/skfine24/KiCad_MCP
 
-Current release: **v0.11.1** adds Linux/Flatpak footprint and symbol library
-resolution fixes on top of v0.11.0's parametric LCSC/BOM matching, validation
-diagnostics and silkscreen/edit automation.
+Current release: **v0.11.2** hardens passive/ferrite value parsing in LCSC BOM
+matching and fixes intended edge-clearance reporting in `drc_fix_plan`.
 Core: 38 tools, 8 resource templates, 4 prompts; full 139-tool legacy profile
 remains available.
+
+## What's new in v0.11.2
+
+- **Passive value vs MPN classification**: schematic values such as `0.47u`,
+  `24n`, `2.7n`, `1.5p`, `22p`, `8.2n`, `40MHz`, `16MHz` and `600R` are no
+  longer treated as manufacturer part numbers; they are searched and verified
+  as component values/ratings.
+- **Ferrite bead impedance matching**: a `600R` ferrite bead value is verified
+  against the catalog impedance (`600Ω`), rejecting mismatched parts such as a
+  120Ω bead of the same 0603 package.
+- **`drc_fix_plan`**: uses `edge_clearance_unintended_count`, so intended
+  connector/switch overhangs (J1/J7/J8/J9/SW3) are no longer listed as
+  mechanical findings.
+- **Tests**: added regression tests for value-like MPN detection and ferrite
+  bead impedance matching.
 
 ## What's new in v0.11.1
 
@@ -287,7 +301,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
         "command": [
           "uvx",
           "--from",
-          "git+https://github.com/skfine24/KiCad_MCP.git@v0.11.1",
+          "git+https://github.com/skfine24/KiCad_MCP.git@v0.11.2",
           "kicad-mcp"
         ]
       }
@@ -298,7 +312,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
 
 Restart opencode. `uvx` builds the package from the tagged GitHub source and
 caches the environment; no local clone or virtualenv is required. Use `@main`
-instead of `@v0.11.1` to track the latest commits.
+instead of `@v0.11.2` to track the latest commits.
 
 After upgrading or adding tools, restart the MCP client (or reconnect the
 server). A running client keeps the previous process, so newly added tools such
@@ -312,14 +326,14 @@ it.
 ### Install as a tool
 
 ```powershell
-uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.11.1
+uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.11.2
 kicad-mcp
 ```
 
 ### pip
 
 ```powershell
-pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.11.1"
+pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.11.2"
 ```
 
 ### Local development

@@ -36,7 +36,12 @@ _MPN_PROPERTIES = (
     "Part Number",
 )
 _PASSIVE_RE = re.compile(
-    r"^\s*\d+(?:\.\d+)?\s*(?:pF|nF|uF|µF|mF|F|Ω|ohm|k|M|mH|uH|µH|H|V|A|W)\s*$",
+    r"^\s*\d+(?:\.\d+)?\s*(?:"
+    r"[pnuµmkKMG]?(?:F|H|Ω|ohm|ohms|R)"
+    r"|[pnuµmkKMG]?(?:MHz|kHz|Hz)"
+    r"|[pnuµmkKMG]?V|[pnuµmkKMG]?A|[pnuµmkKMG]?W"
+    r"|[pnuµmkKMG]|%"
+    r")\s*$",
     re.IGNORECASE,
 )
 _GENERIC_NAME_RE = re.compile(
@@ -128,13 +133,22 @@ def _looks_like_mpn(value: str) -> bool:
     )
 
 
-def _value_as_mpn(value: str) -> str | None:
+def _value_as_mpn(
+    value: str,
+    footprint: str | None = None,
+    lib_id: str | None = None,
+) -> str | None:
     if not value:
         return None
     if re.fullmatch(r"C\d{4,}", value, re.IGNORECASE):
         return None
     if _PASSIVE_RE.match(value) or _GENERIC_NAME_RE.match(value):
         return None
+    kind = parametric.component_kind(footprint or "", lib_id or "")
+    if kind in ("resistor", "capacitor", "inductor", "ferrite"):
+        parse_kind = "resistor" if kind == "ferrite" else kind
+        if parametric.parse_value(value, parse_kind) is not None:
+            return None
     return value if _looks_like_mpn(value) else None
 
 
@@ -174,10 +188,16 @@ def _group_kind(group: dict[str, Any]) -> str | None:
 
 def _group_requirements(group: dict[str, Any]) -> tuple[str | None, float | None, str | None]:
     kind = _group_kind(group)
-    value = parametric.parse_value(group.get("value"), kind) if kind else None
+    raw_value = group.get("value")
     package = group.get("package")
     if package and package.lower() not in _STANDARD_SIZES:
         package = None
+    if kind == "inductor":
+        impedance = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(?:R|Ω|ohm)\s*", str(raw_value or ""), re.IGNORECASE)
+        if impedance and parametric.parse_value(raw_value, "inductor") is None:
+            # Ferrite beads are entered as an impedance value such as 600R.
+            return "ferrite", float(impedance.group(1)), package
+    value = parametric.parse_value(raw_value, kind) if kind else None
     return kind, value, package
 
 
@@ -239,7 +259,9 @@ def _group_components(components: list[dict[str, Any]]) -> list[dict[str, Any]]:
         lcsc_code = _existing_lcsc(component["properties"])
         if not lcsc_code and re.fullmatch(r"C\d{4,}", value, re.IGNORECASE):
             lcsc_code = value.upper()
-        mpn = _existing_mpn(component["properties"]) or _value_as_mpn(value)
+        mpn = _existing_mpn(component["properties"]) or _value_as_mpn(
+            value, component["footprint"], component["lib_id"]
+        )
         key = (
             value.lower(),
             component["footprint"].lower(),
