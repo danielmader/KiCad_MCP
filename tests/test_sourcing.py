@@ -178,6 +178,195 @@ def test_select_candidate_passive_generic():
     assert status == "needs_review"
 
 
+def test_parametric_parsers():
+    from kicad_mcp.parts import parametric
+
+    assert parametric.component_kind("Resistor_SMD:R_0402_1005Metric") == "resistor"
+    assert parametric.component_kind("Capacitor_SMD:C_1206_3216Metric") == "capacitor"
+    assert parametric.component_kind("Inductor_SMD:L_0603_1608Metric") == "inductor"
+    assert parametric.parse_value("27", "resistor") == 27.0
+    assert parametric.parse_value("0.01", "resistor") == 0.01
+    assert parametric.parse_value("5.1k", "resistor") == 5100.0
+    assert abs(parametric.parse_value("100n", "capacitor") - 100e-9) < 1e-15
+    assert abs(parametric.parse_value("4.7u", "capacitor") - 4.7e-6) < 1e-15
+    assert parametric.parse_value("100", "capacitor") is None
+    assert parametric.parse_quantities("5.1kΩ ±1% 125mW 0805 Resistor", "resistance") == [5100.0]
+    assert parametric.parse_quantities("10mΩ ±1% 0.25W 1206 Resistor", "resistance") == [0.01]
+    assert parametric.parse_tolerance("±1%") == 1.0
+    assert parametric.parse_power("0.25W") == [0.25]
+    assert parametric.parse_power("125mW") == [0.125]
+    assert parametric.parse_voltage("50V") == [50.0]
+
+
+def test_select_candidate_rejects_wrong_passive_candidates():
+    resistor_27 = {
+        "refs": ["R3"],
+        "lcsc_code": None,
+        "mpn": None,
+        "package": "0402",
+        "value": "27",
+        "footprint": "Resistor_SMD:R_0402_1005Metric",
+    }
+    cap = {
+        "code": "C1525",
+        "model": "CL05B104KO5NNNC",
+        "stock": 10000,
+        "package": "0402",
+        "description": "100nF ±10% 16V 0402 Ceramic Capacitor",
+        "catalog": "Ceramic Capacitors",
+    }
+    selected, status, note = sourcing._select_candidate([cap], resistor_27)
+    assert selected is None
+    assert status == "needs_review"
+    assert "category_mismatch" in note or "resistance" in note
+
+    shunt = {
+        "refs": ["R7"],
+        "lcsc_code": None,
+        "mpn": None,
+        "package": "1206",
+        "value": "0.01",
+        "footprint": "Resistor_SMD:R_1206_3216Metric",
+    }
+    wrong_cap = {
+        "code": "C15008",
+        "model": "CL31A107MQHNNNE",
+        "stock": 900000,
+        "package": "1206",
+        "description": "100uF ±20% 25V 1206 Ceramic Capacitor",
+        "catalog": "Ceramic Capacitors",
+    }
+    selected, status, _ = sourcing._select_candidate([wrong_cap], shunt)
+    assert selected is None and status == "needs_review"
+
+    good_shunt = {
+        "code": "C999999",
+        "model": "1206W4F100JT5E",
+        "stock": 5000,
+        "package": "1206",
+        "description": "10mΩ ±1% 0.25W 1206 Thick Film Resistor",
+        "catalog": "Chip Resistor - Surface Mount",
+    }
+    selected, status, _ = sourcing._select_candidate([wrong_cap, good_shunt], shunt)
+    assert selected["code"] == "C999999"
+    assert status == "orderable"
+
+    # 27 ohm must not match a 5.1k resistor of the same package.
+    wrong_resistor = {
+        "code": "C27834",
+        "model": "0805W8F5101T5E",
+        "stock": 100,
+        "package": "0402",
+        "description": "5.1kΩ ±1% 62.5mW 0402 Thick Film Resistor",
+        "catalog": "Chip Resistor - Surface Mount",
+    }
+    selected, status, _ = sourcing._select_candidate([wrong_resistor], resistor_27)
+    assert selected is None and status == "needs_review"
+
+
+def test_generic_non_passive_never_selects_candidate():
+    fuse = {
+        "refs": ["F1"],
+        "lcsc_code": None,
+        "mpn": None,
+        "package": None,
+        "value": "5A",
+        "footprint": "Fuse:Fuse_2410_6125Metric",
+    }
+    esd = {
+        "code": "C7519",
+        "model": "USBLC6-2SC6",
+        "stock": 100,
+        "description": "ESD Suppressor",
+    }
+    selected, status, _ = sourcing._select_candidate([esd], fuse)
+    assert selected is None
+    assert status == "needs_review"
+
+    switch = {
+        "refs": ["SW3"],
+        "lcsc_code": None,
+        "mpn": None,
+        "package": "5.8x5.8 6P",
+        "value": "POWER",
+        "footprint": "Drone:SW_Slide_MSK12C02",
+    }
+    ldo = {"code": "C2862740", "model": "TPS7A2033PDBVR", "stock": 1000}
+    selected, status, _ = sourcing._select_candidate([ldo], switch)
+    assert selected is None and status == "needs_review"
+
+
+def test_candidate_checks_include_reason_codes():
+    group = {
+        "refs": ["R3"],
+        "lcsc_code": None,
+        "mpn": None,
+        "package": "0402",
+        "value": "27",
+        "footprint": "Resistor_SMD:R_0402_1005Metric",
+    }
+    candidates = [
+        {
+            "code": "C1525",
+            "model": "CL05B104KO5NNNC",
+            "description": "100nF 0402 Ceramic Capacitor",
+            "catalog": "Ceramic Capacitors",
+        },
+        {
+            "code": "C25879",
+            "model": "0402WGF5101TCE",
+            "description": "5.1kΩ 0402 Thick Film Resistor",
+            "catalog": "Chip Resistor - Surface Mount",
+        },
+    ]
+    checks = sourcing._candidate_checks(candidates, group)
+    assert [check["ok"] for check in checks] == [False, False]
+    assert checks[0]["reason"] == "category_mismatch"
+    assert checks[1]["reason"] == "resistance_mismatch"
+
+
+def test_verify_detail_rejects_wrong_parameters(monkeypatch):
+    group = {
+        "refs": ["R7"],
+        "lcsc_code": None,
+        "mpn": None,
+        "package": "1206",
+        "value": "0.01",
+        "footprint": "Resistor_SMD:R_1206_3216Metric",
+    }
+    candidate = {"code": "C999999", "model": "1206W4F100JT5E", "stock": 1000}
+    bad_detail = {
+        "code": "C999999",
+        "model": "1206W4F100JT5E",
+        "stock": 1000,
+        "package": "1206",
+        "description": "100uF 25V 1206 Ceramic Capacitor",
+        "catalog_path": ["Passive Components", "Ceramic Capacitors"],
+        "parameters": [{"name": "Capacitance", "value": "100uF"}],
+    }
+    sourcing._DETAIL_CACHE.clear()
+    monkeypatch.setattr(lcsc, "product", lambda session, code: bad_detail)
+    checked, info = sourcing._verify_detail(object(), candidate, group)
+    assert checked is None
+    assert info["status"] == "rejected"
+    assert info["reason"] in ("category_mismatch", "resistance_unknown", "resistance_mismatch")
+
+    good_detail = {
+        "code": "C999999",
+        "model": "1206W4F100JT5E",
+        "stock": 1000,
+        "package": "1206",
+        "description": "10mΩ ±1% 0.25W 1206 Thick Film Resistor",
+        "catalog_path": ["Passive Components", "Chip Resistor - Surface Mount"],
+        "parameters": [{"name": "Resistance", "value": "10mΩ"}],
+    }
+    sourcing._DETAIL_CACHE.clear()
+    monkeypatch.setattr(lcsc, "product", lambda session, code: good_detail)
+    checked, info = sourcing._verify_detail(object(), candidate, group)
+    assert checked is not None
+    assert info["status"] == "verified"
+
+
 def test_select_candidate_non_passive_generic_needs_review():
     group = {
         "refs": ["J1"],
@@ -199,6 +388,60 @@ def test_select_candidate_non_passive_generic_needs_review():
     ]
     selected, status, _ = sourcing._select_candidate(candidates, group)
     assert status == "needs_review"
+
+
+def test_manual_selected_codes_override_group(monkeypatch):
+    items = [
+        {
+            "refs": ["R1", "R2"],
+            "qty": 2,
+            "status": "needs_review",
+            "selected": None,
+            "note": "no match",
+            "moq": None,
+            "order_qty": 2,
+            "subtotal": None,
+            "currency": None,
+        }
+    ]
+    counts = {
+        "orderable": 0,
+        "needs_review": 1,
+        "low_stock": 0,
+        "not_found": 0,
+        "not_orderable": 0,
+    }
+    detail = {
+        "code": "C25804",
+        "model": "0805W8F1001T5E",
+        "brand": "UNI-ROYAL",
+        "stock": 5000,
+        "min_qty": 10,
+        "price_tiers": [{"min_qty": 1, "price": 0.01}],
+    }
+    monkeypatch.setattr(lcsc, "product", lambda session, code: detail)
+    sourcing._DETAIL_CACHE.clear()
+    unused = sourcing._apply_selected_codes(
+        items,
+        counts,
+        {"R1": "C25804", "R2": "C25804", "R9": "C99999"},
+        session=object(),
+    )
+    assert unused == ["R9"]
+    assert items[0]["selected"]["code"] == "C25804"
+    assert items[0]["status"] == "orderable"
+    assert items[0]["order_qty"] == 10
+    assert counts["orderable"] == 1 and counts["needs_review"] == 0
+
+    import pytest
+
+    with pytest.raises(ValueError, match="conflicting_selected_codes"):
+        sourcing._apply_selected_codes(
+            items,
+            counts,
+            {"R1": "C25804", "R2": "C27834"},
+            session=object(),
+        )
 
 
 def test_sch_set_properties_roundtrip():

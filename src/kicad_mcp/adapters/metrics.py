@@ -9,6 +9,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from fastmcp.server.middleware import Middleware
+
 _LOG = Path(tempfile.gettempdir()) / "kicad-mcp" / "metrics.jsonl"
 
 
@@ -27,25 +29,91 @@ def record(event: str, **fields) -> None:
         pass
 
 
+def record_tool_call(
+    tool: str,
+    duration_ms: float,
+    ok: bool = True,
+    error_type: str | None = None,
+    error: str | None = None,
+    source: str = "tool",
+) -> None:
+    """Record one tool invocation with success/failure diagnostics."""
+    fields = {
+        "tool": tool,
+        "duration_ms": round(duration_ms, 2),
+        "ok": bool(ok),
+        "source": source,
+    }
+    if error_type:
+        fields["error_type"] = error_type
+    if error:
+        fields["error"] = str(error)[:500]
+    record("tool", **fields)
+
+
 def track(name: str):
-    """Decorator that records a tool/service duration."""
+    """Decorator that records a tool/service duration and error state."""
 
     def decorator(func):
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
             started = time.perf_counter()
             try:
-                return func(*args, **kwargs)
-            finally:
-                record(
-                    "tool",
-                    tool=name,
-                    duration_ms=round((time.perf_counter() - started) * 1000, 2),
+                result = func(*args, **kwargs)
+            except BaseException as exc:
+                record_tool_call(
+                    name,
+                    (time.perf_counter() - started) * 1000,
+                    ok=False,
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                    source="decorator",
                 )
+                raise
+            record_tool_call(
+                name,
+                (time.perf_counter() - started) * 1000,
+                ok=True,
+                source="decorator",
+            )
+            return result
 
         return wrapper
 
     return decorator
+
+
+class ToolMetricsMiddleware(Middleware):
+    """FastMCP middleware logging every tool call, including failures.
+
+    The JSONL log is written by :func:`record_tool_call`; unexpected exceptions
+    are recorded and re-raised unchanged so the client still receives the error.
+    stdout is never touched, keeping the stdio JSON-RPC stream clean.
+    """
+
+    async def on_call_tool(self, context, call_next):
+        message = getattr(context, "message", None)
+        tool = str(getattr(message, "name", None) or "unknown")
+        started = time.perf_counter()
+        try:
+            result = await call_next(context)
+        except BaseException as exc:
+            record_tool_call(
+                tool,
+                (time.perf_counter() - started) * 1000,
+                ok=False,
+                error_type=type(exc).__name__,
+                error=str(exc),
+                source="middleware",
+            )
+            raise
+        record_tool_call(
+            tool,
+            (time.perf_counter() - started) * 1000,
+            ok=True,
+            source="middleware",
+        )
+        return result
 
 
 def summary(limit: int = 500) -> dict:

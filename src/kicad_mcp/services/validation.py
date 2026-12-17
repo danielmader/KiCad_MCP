@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import tempfile
 import time
+import uuid
 from pathlib import Path
 
 from .. import kicad_cli, mechanical, paths, routing_diag
@@ -29,10 +32,51 @@ def _kicad_version() -> str:
         return "unknown"
 
 
-def _project_edge_clearance(pcb: Path, fallback: float = 0.5) -> float:
+def _resolve_project_file(
+    pcb: Path,
+    project_path: str | Path | None = None,
+) -> Path | None:
+    """Resolve the project sidecar, optionally from an explicit path."""
+    if project_path is not None:
+        candidate = paths.normalize_path(project_path)
+        if candidate.is_dir():
+            candidate = candidate / f"{pcb.stem}.kicad_pro"
+        if not candidate.is_file():
+            raise FileNotFoundError(f"project file not found: {candidate}")
+        return candidate
+    local = pcb.with_suffix(".kicad_pro")
+    return local if local.is_file() else None
+
+
+def _project_context(pcb: Path, project: Path | None) -> dict:
+    dru = project.with_suffix(".kicad_dru") if project else None
+    warnings: list[str] = []
+    if project is None:
+        warnings.append(
+            "project_rules_not_found: .kicad_pro sidecar missing; "
+            "kicad-cli falls back to default netclasses/severities"
+        )
+    return {
+        "kicad_pro": str(project) if project else None,
+        "kicad_pro_found": bool(project),
+        "kicad_pro_revision": _revision(project) if project else None,
+        "kicad_dru": str(dru) if dru and dru.is_file() else None,
+        "kicad_dru_found": bool(dru and dru.is_file()),
+        "kicad_dru_revision": _revision(dru) if dru and dru.is_file() else None,
+        "ruleset_source": "project" if project else "kicad_defaults",
+        "warnings": warnings,
+    }
+
+
+def _project_edge_clearance(
+    pcb: Path,
+    fallback: float = 0.5,
+    project: Path | None = None,
+) -> float:
     """Read the project's copper-to-edge rule when available."""
-    project = pcb.with_suffix(".kicad_pro")
-    if not project.is_file():
+    if project is None:
+        project = _resolve_project_file(pcb)
+    if project is None or not project.is_file():
         return fallback
     try:
         data = json.loads(project.read_text(encoding="utf-8-sig"))
@@ -127,8 +171,16 @@ def _classify_parity(entries: list[dict]) -> dict:
             ]
         )
         if kind == "net_conflict":
+            low = descriptions.lower()
             if "<no net>" in descriptions or "unconnected-" in descriptions:
                 classified = "benign_no_connect"
+            elif (
+                ("not found" in low or "찾을 수 없" in descriptions)
+                and ("pad" in low or "패드" in descriptions)
+            ):
+                # A footprint carries a pad the schematic symbol does not
+                # define (mechanical/shield/no-connect footprint pads).
+                classified = "pad_not_in_symbol"
             else:
                 match = re.search(r"\(([^)]+)\).*?\(/([^)]+)\)", descriptions)
                 if match and match.group(1).lstrip("/") == match.group(2).lstrip("/"):
@@ -145,18 +197,64 @@ def _classify_parity(entries: list[dict]) -> dict:
     return counts
 
 
+def _run_drc_with_project(
+    pcb: Path,
+    schematic: Path | None,
+    project: Path | None,
+    include_items: bool,
+    limit: int | None,
+    drc_severities: str,
+) -> dict:
+    local_project = pcb.with_suffix(".kicad_pro")
+    if project is None or (local_project.is_file() and project.resolve() == local_project.resolve()):
+        return kicad_cli.run_drc(
+            pcb,
+            schematic_parity=bool(schematic),
+            include_items=include_items,
+            limit=limit,
+            severities=drc_severities,
+        )
+    stage_dir = Path(tempfile.gettempdir()) / "kicad-mcp" / f"project-{uuid.uuid4().hex}"
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        staged_pcb = stage_dir / pcb.name
+        shutil.copy2(pcb, staged_pcb)
+        shutil.copy2(project, staged_pcb.with_suffix(".kicad_pro"))
+        dru = project.with_suffix(".kicad_dru")
+        if dru.is_file():
+            shutil.copy2(dru, staged_pcb.with_suffix(".kicad_dru"))
+        if schematic and schematic.is_file():
+            # kicad-cli parity expects the schematic beside the board with the
+            # same stem as the staged PCB.
+            shutil.copy2(schematic, stage_dir / f"{pcb.stem}.kicad_sch")
+        result = kicad_cli.run_drc(
+            staged_pcb,
+            report_dir=pcb.parent,
+            schematic_parity=bool(schematic),
+            include_items=include_items,
+            limit=limit,
+            severities=drc_severities,
+        )
+        result["source"] = str(pcb)
+        return result
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+
+
 def cached_drc(
     pcb: Path,
     schematic: Path | None,
     include_items: bool,
     limit: int | None,
     drc_severities: str = "project",
+    project: Path | None = None,
 ) -> dict:
     params = {
         "schematic": str(schematic) if schematic else None,
         "schematic_revision": _revision(schematic) if schematic else None,
-        "project_revision": _sidecar_revision(pcb, ".kicad_pro"),
-        "dru_revision": _sidecar_revision(pcb, ".kicad_dru"),
+        "project": str(project) if project else None,
+        "project_revision": _revision(project) if project else _sidecar_revision(pcb, ".kicad_pro"),
+        "dru_revision": _revision(project.with_suffix(".kicad_dru")) if project and project.with_suffix(".kicad_dru").is_file() else _sidecar_revision(pcb, ".kicad_dru"),
         "kicad_version": _kicad_version(),
         "include_items": include_items,
         "limit": limit,
@@ -167,16 +265,59 @@ def cached_drc(
         "drc",
         _revision(pcb),
         params,
-        lambda: kicad_cli.run_drc(
+        lambda: _run_drc_with_project(
             pcb,
-            schematic_parity=bool(schematic),
-            include_items=include_items,
-            limit=limit,
-            severities=drc_severities,
+            schematic,
+            project,
+            include_items,
+            limit,
+            drc_severities,
         ),
         cache_if=lambda data: bool(data.get("counts"))
         and not data.get("report_failed"),
     )["data"]
+
+
+def _violation_fingerprint(violation: dict) -> str:
+    items = sorted(
+        str(item.get("description") or "")
+        for item in (violation.get("items") or [])
+    )
+    return "|".join(
+        [
+            str(violation.get("type") or ""),
+            str(violation.get("description") or ""),
+            ";".join(items),
+        ]
+    )
+
+
+def _drc_diff(current_drc: dict, baseline_report: str | Path) -> dict:
+    baseline = json.loads(paths.normalize_path(baseline_report).read_text(encoding="utf-8-sig"))
+    current_rows = current_drc.get("violations") or []
+    previous_rows = baseline.get("violations") or []
+    current_keys = {_violation_fingerprint(row) for row in current_rows}
+    previous_keys = {_violation_fingerprint(row) for row in previous_rows}
+    new_keys = sorted(current_keys - previous_keys)
+    resolved_keys = sorted(previous_keys - current_keys)
+    return {
+        "baseline_report": str(paths.normalize_path(baseline_report)),
+        "baseline_count": len(previous_rows),
+        "current_count": len(current_rows),
+        "new_count": len(new_keys),
+        "resolved_count": len(resolved_keys),
+        "unchanged_count": len(current_keys & previous_keys),
+        "new_violations": [
+            {"type": row.get("type"), "severity": row.get("severity"), "description": row.get("description")}
+            for row in current_rows
+            if _violation_fingerprint(row) in set(new_keys)
+        ][:100],
+        "resolved_violations": [
+            {"type": row.get("type"), "severity": row.get("severity"), "description": row.get("description")}
+            for row in previous_rows
+            if _violation_fingerprint(row) in set(resolved_keys)
+        ][:100],
+    }
 
 
 _CONNECTOR_PREFIXES = ("J", "SW", "M", "USB", "CN")
@@ -228,16 +369,22 @@ def board_validate(
     gnd_net: str = "GND",
     drc_severities: str = "project",
     edge_clearance_ignore_refs: list[str] | None = None,
+    project_path: str | Path | None = None,
+    baseline_drc_report: str | Path | None = None,
 ) -> dict:
     started = time.perf_counter()
+    project = _resolve_project_file(pcb, project_path)
+    project_context = _project_context(pcb, project)
+    project_root = project.parent if project else pcb.parent
     if min_edge_clearance_mm is None:
-        min_edge_clearance_mm = _project_edge_clearance(pcb)
+        min_edge_clearance_mm = _project_edge_clearance(pcb, project=project)
     drc = cached_drc(
         pcb,
         schematic,
         include_items,
         200 if include_items else None,
         drc_severities=drc_severities,
+        project=project,
     )
     drc_errors = int((drc.get("counts") or {}).get("error") or 0)
     # Error items are required for actionable short/clearance fixes; fetch them
@@ -245,7 +392,7 @@ def board_validate(
     # Unconnected items are fetched for the same reason: without per-item detail
     # the pad-versus-zone classification cannot say anything.
     if (drc_errors or drc.get("unconnected_items")) and not include_items:
-        drc = cached_drc(pcb, schematic, True, 200, drc_severities=drc_severities)
+        drc = cached_drc(pcb, schematic, True, 200, drc_severities=drc_severities, project=project)
     drc_error_items = [
         {
             "type": violation.get("type"),
@@ -269,17 +416,36 @@ def board_validate(
     footprints = mech_raw.get("footprints") or []
     missing_models = 0
     without_model = 0
+    missing_model_refs: list[str] = []
+    missing_model_details: list[dict] = []
+    without_model_refs: list[str] = []
     for footprint in footprints:
+        ref = str(footprint.get("ref") or footprint.get("reference") or "")
         models = footprint.get("models") or []
         if not models:
             without_model += 1
+            if ref:
+                without_model_refs.append(ref)
             continue
         for model in models:
-            expanded = mechanical._expand_model(
-                model.get("filename") or "", pcb.parent
-            )
-            if not expanded or not Path(expanded).is_file():
+            filename = model.get("filename") or ""
+            expanded = mechanical._expand_model(filename, project_root)
+            resolved_path = Path(expanded) if expanded else None
+            if resolved_path is not None and not resolved_path.is_absolute():
+                resolved_path = (project_root / resolved_path).resolve()
+            exists = bool(resolved_path and resolved_path.is_file())
+            if not exists:
                 missing_models += 1
+                if ref and ref not in missing_model_refs:
+                    missing_model_refs.append(ref)
+                missing_model_details.append(
+                    {
+                        "ref": ref,
+                        "filename": filename,
+                        "expanded": str(resolved_path) if resolved_path else "",
+                        "reason": "empty_path" if not filename else ("unresolved_path" if not expanded else "file_not_found"),
+                    }
+                )
     mech_summary = {
         "footprint_count": len(footprints),
         "courtyard_overlap_count": len(mech_raw.get("courtyard_overlaps") or []),
@@ -287,7 +453,9 @@ def board_validate(
             mech_raw.get("edge_clearance_violations") or []
         ),
         "missing_3d_model_count": missing_models,
+        "missing_3d_model_refs": sorted(set(missing_model_refs)),
         "footprints_without_model_count": without_model,
+        "footprints_without_model_refs": sorted(set(without_model_refs)),
     }
     edge_split = _classify_edge_clearance(
         mech_raw.get("edge_clearance_violations") or [],
@@ -322,24 +490,71 @@ def board_validate(
     }
     keepout = routing_diag.check_keepout_violations(pcb)
     unconnected = _classify_unconnected(drc.get("unconnected_items") or [])
+    parity_entries = drc.get("schematic_parity") or []
+    parity_classification = _classify_parity(parity_entries)
+    parity_summary = {
+        "checked": bool(schematic) and bool(drc.get("counts")),
+        "entries": len(parity_entries),
+        "actionable_conflicts": int(parity_classification.get("net_conflict") or 0),
+        "by_class": parity_classification,
+    }
+    island_groups = islands_raw.get("groups") or []
+    isolated_groups = [g for g in island_groups if g.get("isolated")]
+    isolated_with_pads = [
+        g for g in isolated_groups if (g.get("pads") or g.get("vias"))
+    ]
+    gnd_island_audit = {
+        "isolated_with_pads_count": len(isolated_with_pads),
+        "isolated_copper_only_count": len(isolated_groups) - len(isolated_with_pads),
+        "isolated_with_pads": [
+            {
+                "island_count": g.get("island_count"),
+                "fill_area_mm2": g.get("fill_area_mm2"),
+                "pads": g.get("pads") or [],
+                "vias": g.get("vias") or [],
+            }
+            for g in isolated_with_pads
+        ],
+    }
+    dup_summary = dict(duplicates_raw.get("summary") or {})
+    dup_actionable = {
+        "zero_length_count": int(dup_summary.get("zero_length_count") or 0),
+        "dangling_end_count": int(dup_summary.get("dangling_end_count") or 0),
+        "duplicate_via_groups": int(dup_summary.get("duplicate_via_groups") or 0),
+    }
+    dup_actionable["actionable_count"] = sum(dup_actionable.values())
+    dup_summary["actionable"] = dup_actionable
+    dup_summary["informational_collinear_overlap_pairs"] = int(
+        dup_summary.get("collinear_overlap_pairs") or 0
+    )
+    drc_delta = None
+    if baseline_drc_report:
+        drc_delta = _drc_diff(drc, baseline_drc_report)
+    warnings = list(project_context.get("warnings") or [])
     summary = {
         "schema_version": 1,
         "drc_ruleset": drc_severities,
+        "project_context": project_context,
+        "warnings": warnings,
         "drc_report_ok": bool(drc.get("counts")) and not drc.get("report_failed"),
         "drc": drc.get("counts"),
         "drc_unconnected": len(drc.get("unconnected_items") or []),
         "unconnected_breakdown": unconnected["counts"],
         "unconnected_zone_pairs": unconnected["zone_pairs"],
+        "parity": parity_summary,
         "mechanical": mech_summary,
         "silk": silk_summary,
         "gnd_isolated_groups": islands_raw.get("isolated_group_count"),
         "gnd_island_count": islands_raw.get("island_count"),
+        "gnd_isolated_with_pads_count": gnd_island_audit["isolated_with_pads_count"],
+        "gnd_isolated_copper_only_count": gnd_island_audit["isolated_copper_only_count"],
         "copper_slivers": slivers.get("sliver_count"),
         "keepout_violations": keepout.get("violation_count"),
-        "duplicate_tracks": duplicates_raw.get("summary"),
+        "duplicate_tracks": dup_summary,
     }
+    if drc_delta is not None:
+        summary["drc_delta"] = drc_delta
     drc_errors = int((drc.get("counts") or {}).get("error") or 0)
-    parity_classification = _classify_parity(drc.get("schematic_parity") or [])
     ok = (
         bool(summary["drc_report_ok"])
         and drc_errors == 0
@@ -354,6 +569,7 @@ def board_validate(
     return {
         "ok": ok,
         "summary": summary,
+        "project_context": project_context,
         "drc": drc,
         "drc_error_items": drc_error_items,
         "parity_classification": parity_classification,
@@ -362,6 +578,7 @@ def board_validate(
             "ok": "error" not in mech_raw,
             "summary": mech_summary,
             "edge_clearance": edge_split,
+            "missing_3d_models": missing_model_details,
             "raw": mech_raw,
         },
         "silk": {
@@ -371,16 +588,19 @@ def board_validate(
         },
         "gnd_islands": {
             "ok": "error" not in islands_raw,
+            "summary": gnd_island_audit,
             "result": islands_raw,
-            "note": "island grouping is approximate; confirm isolated groups in the KiCad zone inspector",
+            "note": "only isolated groups containing pads or vias are electrical defects; copper-only islands are cosmetic",
         },
         "copper_slivers": slivers,
         "keepout": keepout,
         "duplicate_tracks": {
             "ok": "error" not in duplicates_raw,
+            "summary": dup_summary,
             "result": duplicates_raw,
             "note": "via connectivity ignores zone connections; isolated_via_count may include zone-stitching vias",
         },
+        "drc_delta": drc_delta,
     }
 
 
@@ -473,7 +693,8 @@ def drc_fix_plan(pcb: Path, schematic: Path | None = None) -> dict:
             }
         )
     islands = result.get("gnd_islands") or {}
-    isolated = int((islands.get("result") or {}).get("isolated_group_count") or 0)
+    island_audit = islands.get("summary") or {}
+    isolated = int(island_audit.get("isolated_with_pads_count") or 0)
     if isolated:
         findings.append(
             {
@@ -506,11 +727,9 @@ def drc_fix_plan(pcb: Path, schematic: Path | None = None) -> dict:
                 "suggestion": fix_suggestion("keepout"),
             }
         )
-    duplicates = (result.get("duplicate_tracks") or {}).get("result") or {}
-    duplicate_summary = duplicates.get("summary") or {}
-    duplicate_count = int(
-        duplicate_summary.get("exact_duplicate_groups") or 0
-    ) + int(duplicate_summary.get("collinear_overlap_pairs") or 0)
+    duplicate_summary = (result.get("duplicate_tracks") or {}).get("summary") or {}
+    actionable = duplicate_summary.get("actionable") or {}
+    duplicate_count = int(actionable.get("actionable_count") or 0)
     if duplicate_count:
         findings.append(
             {

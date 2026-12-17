@@ -1071,6 +1071,97 @@ def apply(op):
             "fields": {str(name): fp.GetFieldText(str(name)) for name in fields},
             "visible": visible,
         }
+    if kind == "move_footprint_silk":
+        refs = {str(ref) for ref in (op.get("refs") or [])}
+        direction = str(op.get("direction") or "to_fab").lower()
+        include_text = bool(op.get("include_text", False))
+        if direction in ("to_fab", "fab", "hide"):
+            to_fab = True
+        elif direction in ("from_fab", "to_silk", "silk", "show"):
+            to_fab = False
+        else:
+            raise ValueError("bad_direction: {} (use to_fab or from_fab)".format(direction))
+        moved = 0
+        touched = []
+        for fp in board.GetFootprints():
+            ref = fp.GetReference()
+            if refs and ref not in refs:
+                continue
+            front = fp.GetLayer() == pcbnew.F_Cu
+            src_layer = (
+                pcbnew.F_SilkS if to_fab else pcbnew.F_Fab
+            ) if front else (
+                pcbnew.B_SilkS if to_fab else pcbnew.B_Fab
+            )
+            dst_layer = (
+                pcbnew.F_Fab if to_fab else pcbnew.F_SilkS
+            ) if front else (
+                pcbnew.B_Fab if to_fab else pcbnew.B_SilkS
+            )
+            count = 0
+            for item in list(fp.GraphicalItems()):
+                if item.GetLayer() != src_layer:
+                    continue
+                if not to_fab and not include_text and item.GetClass() == "PCB_TEXT":
+                    continue
+                item.SetLayer(dst_layer)
+                moved += 1
+                count += 1
+            if count:
+                touched.append(ref)
+        missing = sorted(refs - set(touched)) if refs else []
+        return {
+            "direction": "to_fab" if to_fab else "from_fab",
+            "moved": moved,
+            "refs": sorted(touched),
+            "include_text": include_text,
+            "unmatched_refs": missing,
+        }
+    if kind == "set_footprint_fields_style":
+        refs = {str(ref) for ref in (op.get("refs") or [])}
+        wanted_fields = [
+            str(name).lower()
+            for name in (op.get("fields") or ["reference", "value"])
+        ]
+        layer_opt = op.get("layer")
+        visible = op.get("visible")
+        changed = 0
+        touched = []
+        for fp in board.GetFootprints():
+            ref = fp.GetReference()
+            if refs and ref not in refs:
+                continue
+            front = fp.GetLayer() == pcbnew.F_Cu
+            for name in wanted_fields:
+                if name in ("reference", "ref"):
+                    field = fp.Reference()
+                elif name == "value":
+                    field = fp.Value()
+                else:
+                    field = fp.GetField(str(name))
+                    if field is None:
+                        continue
+                if layer_opt is not None:
+                    low = str(layer_opt).lower()
+                    if low == "fab":
+                        target = pcbnew.F_Fab if front else pcbnew.B_Fab
+                    elif low in ("silk", "silkscreen"):
+                        target = pcbnew.F_SilkS if front else pcbnew.B_SilkS
+                    else:
+                        target = layer_id(str(layer_opt))
+                    field.SetLayer(target)
+                    changed += 1
+                if visible is not None:
+                    field.SetVisible(bool(visible))
+                    changed += 1
+            touched.append(ref)
+        return {
+            "changed": changed,
+            "refs": sorted(touched),
+            "fields": wanted_fields,
+            "layer": layer_opt,
+            "visible": visible,
+        }
     if kind == "replace_footprint":
         old = find_fp(op["ref"])
         io = pcbnew.PCB_IO_KICAD_SEXPR()
@@ -2270,6 +2361,16 @@ def _run_script(script: str, params: dict, timeout: float = _DEFAULT_TIMEOUT) ->
             errors="replace",
             timeout=timeout,
         )
+    except subprocess.TimeoutExpired:
+        result = {
+            "ok": False,
+            "timed_out": True,
+            "timeout_s": float(timeout),
+            "error": f"pcbnew subprocess timed out after {timeout:g}s",
+            "returncode": None,
+            "stderr": None,
+        }
+        return result
     finally:
         for f in (script_path, params_path):
             try:
@@ -2393,12 +2494,16 @@ def pcb_batch(
     expected_revision: str | None = None,
     refill: bool = False,
     timeout: float = 600.0,
+    verify: bool = False,
+    schematic_path: str | Path | None = None,
 ) -> dict:
     """Apply a list of PCB operations in one pcbnew process and save once.
 
     The board is loaded and saved on a local staging copy; the original is
     replaced atomically only after every operation succeeds.  dry_run applies
     the operations in memory and returns the planned result without writing.
+    With ``verify=True`` a compact board_validate summary is returned in
+    ``post_validation`` after a committed edit.
     """
     pcb = _require_pcb(pcb_path)
     if not isinstance(operations, list) or not operations:
@@ -2450,13 +2555,36 @@ def pcb_batch(
                 backup=backup,
                 expected_revision=expected_revision,
             )
-            return {
+            response = {
                 "ok": True,
                 "dry_run": False,
                 "result": parsed,
                 "backup": commit.get("backup"),
                 "revision": commit.get("revision"),
             }
+            if verify:
+                from .services import validation as validation_service
+
+                sch = (
+                    paths.normalize_path(schematic_path)
+                    if schematic_path
+                    else pcb.with_suffix(".kicad_sch")
+                )
+                validation = validation_service.board_validate(
+                    pcb,
+                    sch if sch.is_file() else None,
+                    include_items=False,
+                )
+                response["post_validation"] = {
+                    "ok": validation.get("ok"),
+                    "drc": (validation.get("summary") or {}).get("drc"),
+                    "drc_unconnected": (validation.get("summary") or {}).get("drc_unconnected"),
+                    "parity": (validation.get("summary") or {}).get("parity"),
+                    "silk": (validation.get("summary") or {}).get("silk"),
+                    "warnings": (validation.get("summary") or {}).get("warnings") or [],
+                    "drc_error_items": validation.get("drc_error_items") or [],
+                }
+            return response
         finally:
             try:
                 staging.unlink()

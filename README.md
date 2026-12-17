@@ -10,10 +10,46 @@ IC Mart, LCSC)**.
 
 Repository: https://github.com/skfine24/KiCad_MCP
 
-Current release: **v0.10.3** adds an installer for the wx assert guard so that
-scripts you run yourself with KiCad's bundled python never block on a dialog.
+Current release: **v0.11.0** hardens LCSC/parametric BOM matching, adds
+project-aware validation diagnostics and silkscreen batch editing tools.
 Core: 38 tools, 8 resource templates, 4 prompts; full 139-tool legacy profile
 remains available.
+
+## What's new in v0.11.0
+
+- **Parametric LCSC/BOM matching**: `parts_bom(orderability)` verifies component
+  family, value (SI quantity), package, tolerance, power/voltage/current
+  ratings and MPN instead of substring matches. Unverified candidates are no
+  longer returned as `selected`; each group now carries `candidate_checks` with
+  reason codes such as `category_mismatch`, `resistance_mismatch` and
+  `package_mismatch`. `verify_details=True` additionally checks the selected
+  passive part against LCSC product detail parameters (cached per code).
+- **Parametric search filters**: `parts_search` accepts `package`, `category`,
+  `resistance`, `capacitance`, `inductance`, `tolerance_pct`, `power_w`,
+  `voltage_v`, `current_a` and `mpn`; unrelated candidates are filtered out
+  before results are reported.
+- **Manual BOM overrides**: `prepare_orderable_bom` accepts
+  `selected_codes={"R7": "C..."}` to apply a reviewed LCSC code to a group and
+  reports `unused_selected_codes`.
+- **Validation diagnostics**: `board_validate` reports `project_context` and
+  `summary.warnings` when `.kicad_pro` rules are missing, accepts
+  `project_path` for validation copies, lists
+  `missing_3d_model_refs`/`footprints_without_model_refs` and model path
+  details, adds an explicit `parity` summary (including `pad_not_in_symbol`
+  classification), separates actionable GND islands/duplicate tracks from
+  cosmetic metrics, and accepts `baseline_drc_report` for a `drc_delta` report.
+- **Silkscreen/edit automation**: `board_edit` adds `move_footprint_silk`
+  (`direction="to_fab"`/`"from_fab"`) and `set_footprint_fields_style`
+  (bulk reference/value layer and visibility), plus `verify=True` returning a
+  compact `post_validation` summary after commit.
+- **Tool diagnostics**: a FastMCP middleware records every tool call (success
+  or failure, duration, error type) as JSONL in `metrics.jsonl`; pcbnew
+  subprocess timeouts return a structured `timed_out` response instead of an
+  uncaught exception.
+- **Tests**: regression coverage for previously observed LCSC mismatches
+  (`27` -> capacitor, `0.01` -> capacitor, generic fuse/switch, manual code
+  overrides), project-sidecar warnings, 3D model refs, parity classes, DRC
+  delta, silkscreen batch ops and tool error metrics.
 
 ## What's new in v0.10.3
 
@@ -232,7 +268,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
         "command": [
           "uvx",
           "--from",
-          "git+https://github.com/skfine24/KiCad_MCP.git@v0.10.3",
+          "git+https://github.com/skfine24/KiCad_MCP.git@v0.11.0",
           "kicad-mcp"
         ]
       }
@@ -243,7 +279,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
 
 Restart opencode. `uvx` builds the package from the tagged GitHub source and
 caches the environment; no local clone or virtualenv is required. Use `@main`
-instead of `@v0.10.3` to track the latest commits.
+instead of `@v0.11.0` to track the latest commits.
 
 After upgrading or adding tools, restart the MCP client (or reconnect the
 server). A running client keeps the previous process, so newly added tools such
@@ -257,14 +293,14 @@ it.
 ### Install as a tool
 
 ```powershell
-uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.10.3
+uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.11.0
 kicad-mcp
 ```
 
 ### pip
 
 ```powershell
-pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.10.3"
+pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.11.0"
 ```
 
 ### Local development

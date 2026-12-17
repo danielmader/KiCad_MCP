@@ -83,6 +83,64 @@ def test_bom_excludes_modules_by_default():
     assert result["summary"]["processed_items"] == 0
 
 
+def test_parametric_filter_match():
+    from kicad_mcp.services import parts as parts_service
+
+    req = parts_service._filter_requirements(
+        package="1206",
+        category="resistor",
+        resistance="10m",
+        tolerance_pct=1,
+        power_w="0.25",
+    )
+    good = {
+        "code": "C999999",
+        "model": "1206W4F100JT5E",
+        "package": "1206",
+        "description": "10mΩ ±1% 0.25W 1206 Thick Film Resistor",
+        "catalog": "Chip Resistor - Surface Mount",
+    }
+    cap = {
+        "code": "C15008",
+        "model": "CL31A107MQHNNNE",
+        "package": "1206",
+        "description": "100uF ±20% 25V 1206 Ceramic Capacitor",
+        "catalog": "Ceramic Capacitors",
+    }
+    wrong_size = {
+        **good,
+        "code": "C1",
+        "package": "0603",
+        "description": "10mΩ ±1% 0.25W 0603 Thick Film Resistor",
+    }
+    wrong_tolerance = {
+        **good,
+        "code": "C2",
+        "description": "10mΩ ±5% 0.25W 1206 Thick Film Resistor",
+    }
+    low_power = {
+        **good,
+        "code": "C3",
+        "description": "10mΩ ±1% 0.125W 1206 Thick Film Resistor",
+    }
+    assert parts_service._item_matches_requirements(good, req)
+    assert not parts_service._item_matches_requirements(cap, req)
+    assert not parts_service._item_matches_requirements(wrong_size, req)
+    assert not parts_service._item_matches_requirements(wrong_tolerance, req)
+    assert not parts_service._item_matches_requirements(low_power, req)
+
+    filtered = parts_service._filter_result(
+        {"status": "ok", "items": [good, cap, wrong_size]}, req, 10
+    )
+    assert filtered["status"] == "ok"
+    assert [item["code"] for item in filtered["items"]] == ["C999999"]
+    assert filtered["filtered_out"] == 2
+    empty = parts_service._filter_result(
+        {"status": "ok", "items": [cap]}, req, 10
+    )
+    assert empty["status"] == "no_results"
+
+
 def test_bom_price_and_order_qty():
     from kicad_mcp.parts import purchase as bom
 

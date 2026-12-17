@@ -86,6 +86,9 @@ mcp = FastMCP(
 )
 
 
+mcp.add_middleware(metrics.ToolMetricsMiddleware())
+
+
 def _resolve(path: str | Path) -> Path:
     return paths.normalize_path(path)
 
@@ -246,14 +249,18 @@ def board_edit(
     backup: bool = True,
     expected_revision: str | None = None,
     refill: bool = False,
+    verify: bool = False,
+    schematic_path: str | None = None,
 ) -> dict:
     """Apply PCB operations in one transaction (dry-run, revision guard, backup).
 
-    Text and fiducial helpers usable as operation kinds: ``add_text`` /
-    ``add_board_text``, ``update_text`` (match by uuid, text or coordinates),
-    ``delete_text`` / ``delete_board_text``, ``set_ref_visible``,
-    ``place_fiducial`` and ``add_keepout_circle``.  KiCad 10 does not persist
-    ``SetVisible(False)`` on board text, so remove unwanted text by deleting it.
+    Text, silkscreen and fiducial helpers usable as operation kinds:
+    ``add_text`` / ``add_board_text``, ``update_text``, ``delete_text`` /
+    ``delete_board_text``, ``move_footprint_silk`` (``direction="to_fab"`` or
+    ``"from_fab"``), ``set_footprint_fields_style`` (bulk reference/value
+    layer/visibility), ``set_ref_visible``, ``place_fiducial`` and
+    ``add_keepout_circle``. With ``verify=True`` a compact board_validate
+    summary is returned in ``post_validation`` after commit.
     """
     return pcb_edit.pcb_batch(
         _resolve(pcb_path),
@@ -262,6 +269,8 @@ def board_edit(
         backup=backup,
         expected_revision=expected_revision,
         refill=refill,
+        verify=verify,
+        schematic_path=_resolve(schematic_path) if schematic_path else None,
     )
 
 
@@ -275,13 +284,18 @@ def board_validate(
     gnd_net: str = "GND",
     drc_severities: str = "project",
     edge_clearance_ignore_refs: list[str] | None = None,
+    project_path: str | None = None,
+    baseline_drc_report: str | None = None,
 ) -> dict:
     """Run DRC, mechanical, silk, GND-island, sliver, keepout and duplicate checks.
 
     ``drc_severities="project"`` (default) honours the project's own exclusions;
     ``"all"`` adds the suppressed items and reports a much larger count.
     ``edge_clearance_ignore_refs`` lists footprints whose edge overhang is
-    intended (connectors/switches are classified automatically).
+    intended (connectors/switches are classified automatically). ``project_path``
+    can point to a .kicad_pro (or its folder) when the board is a copy without
+    its sidecar; missing project rules are reported in ``summary.warnings``.
+    ``baseline_drc_report`` compares DRC violations with a previous report JSON.
     """
     return validation_service.board_validate(
         _resolve(pcb_path),
@@ -291,6 +305,8 @@ def board_validate(
         gnd_net=gnd_net,
         drc_severities=drc_severities,
         edge_clearance_ignore_refs=edge_clearance_ignore_refs,
+        project_path=project_path,
+        baseline_drc_report=baseline_drc_report,
     )
 
 
@@ -753,15 +769,43 @@ def parts_search(
     limit: int = 10,
     code: str | None = None,
     retries: int = 1,
+    package: str | None = None,
+    category: str | None = None,
+    resistance: float | str | None = None,
+    capacitance: float | str | None = None,
+    inductance: float | str | None = None,
+    tolerance_pct: float | str | None = None,
+    power_w: float | str | None = None,
+    voltage_v: float | str | None = None,
+    current_a: float | str | None = None,
+    mpn: str | None = None,
 ) -> dict:
     """Search DigiKey Korea, IC Mart or LCSC (site='all' queries every site).
 
     ``code`` performs an exact LCSC product lookup (for example ``C138714``).
     Each result carries ``status``: ``ok``, ``no_results`` or ``error``; a
-    backend failure is never reported as an empty search.
+    backend failure is never reported as an empty search. Optional parametric
+    filters (``package``, ``category``, ``resistance``, ``capacitance``,
+    ``inductance``, ``tolerance_pct``, ``power_w``, ``voltage_v``,
+    ``current_a``, ``mpn``) are verified against candidate descriptions so
+    unrelated parts are excluded.
     """
     return parts_service.search(
-        query, site=site, limit=limit, code=code, retries=retries
+        query,
+        site=site,
+        limit=limit,
+        code=code,
+        retries=retries,
+        package=package,
+        category=category,
+        resistance=resistance,
+        capacitance=capacitance,
+        inductance=inductance,
+        tolerance_pct=tolerance_pct,
+        power_w=power_w,
+        voltage_v=voltage_v,
+        current_a=current_a,
+        mpn=mpn,
     )
 
 
@@ -771,19 +815,23 @@ def parts_bom(
     path: str = "",
     output_path: str | None = None,
     limit: int = 100,
+    verify_details: bool = False,
 ) -> dict:
     """Validate/enrich/check orderability of a BOM.
 
     ``validate`` reads a BOM CSV; ``enrich`` and ``orderability`` take a
     schematic path and return an enriched BOM or LCSC sourcing report.
     ``jlc`` writes the JLCPCB upload format (Comment/Designator/Footprint/LCSC)
-    with designator ranges expanded.
+    with designator ranges expanded. ``verify_details=True`` additionally
+    checks the selected passive parts against the LCSC product detail
+    parameters (slower; cached per code).
     """
     return parts_service.bom(
         action=action,
         path=path,
         output_path=output_path,
         limit=limit,
+        verify_details=verify_details,
     )
 
 

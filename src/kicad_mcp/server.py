@@ -8,6 +8,7 @@ from fastmcp.resources import ResourceSecurity
 
 from . import backup, board_parser, bom, cpl, diagnostics, ipc, kicad_cli, legacy, library, manufacturing, mechanical, paths, pcb_edit, routing_diag, sch_edit, sch_parser, sourcing
 from . import autoroute as freerouting
+from .adapters import metrics
 from .services import board as board_service
 from .parts import purchase
 from .parts.http import RateLimitedSession
@@ -108,6 +109,9 @@ _REVISION_SCHEMA = {
     },
     "additionalProperties": True,
 }
+
+
+mcp.add_middleware(metrics.ToolMetricsMiddleware())
 
 
 def _resolve(path: str) -> Path:
@@ -1083,6 +1087,8 @@ def prepare_orderable_bom(
     dry_run: bool = False,
     confirm: bool = False,
     expected_revision: str | None = None,
+    verify_details: bool = False,
+    selected_codes: dict[str, str] | None = None,
 ) -> dict:
     """Search LCSC for every schematic component and optionally write orderable part metadata.
 
@@ -1108,11 +1114,17 @@ def prepare_orderable_bom(
         backup=backup,
         dry_run=dry_run,
         expected_revision=expected_revision,
+        verify_details=verify_details,
+        selected_codes=selected_codes,
     )
 
 
 @mcp.tool(annotations=READ_ONLY_NET)
-def check_orderable_bom(schematic_path: str, limit: int = 100) -> dict:
+def check_orderable_bom(
+    schematic_path: str,
+    limit: int = 100,
+    verify_details: bool = False,
+) -> dict:
     """Read-only LCSC sourcing report for a schematic (no schematic writes)."""
     return sourcing.prepare_orderable_bom(
         _resolve(schematic_path),
@@ -1120,6 +1132,7 @@ def check_orderable_bom(schematic_path: str, limit: int = 100) -> dict:
         apply=False,
         strict=False,
         allow_generic=False,
+        verify_details=verify_details,
     )
 
 
@@ -1183,13 +1196,19 @@ def apply_lcsc_bom_to_schematic(
 
 
 @mcp.tool(annotations=READ_ONLY_NET)
-def check_orderable_pcb_bom(pcb_path: str, limit: int = 100) -> dict:
+def check_orderable_pcb_bom(
+    pcb_path: str,
+    limit: int = 100,
+    verify_details: bool = False,
+) -> dict:
     """Read-only LCSC sourcing report for a PCB (no PCB writes).
 
     Uses footprint Value/Footprint and optional LCSC/MPN fields; mounting holes
     and footprints excluded from POS files are skipped.
     """
-    return sourcing.check_orderable_pcb_bom(_resolve(pcb_path), limit=limit)
+    return sourcing.check_orderable_pcb_bom(
+        _resolve(pcb_path), limit=limit, verify_details=verify_details
+    )
 
 
 @mcp.tool(annotations=WRITE)
