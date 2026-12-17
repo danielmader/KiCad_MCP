@@ -496,6 +496,11 @@ before the first start. To run the test suite, additionally set
 `KICAD_DEMO_DIR` to
 `/var/lib/flatpak/app/org.kicad.KiCad/current/active/files/share/kicad/demos/pic_programmer`.
 
+Inside the sandbox, KiCad's Python sees the footprint and 3D-model libraries
+under `/app/extensions/Library`, not at their host paths. For the global
+libraries, footprint placement and replacement and the 3D body check fall back
+to that location. A missing project library still fails.
+
 Not covered on Linux yet: `ipc_open_board` cannot detect an already running
 PCB editor (the check uses `tasklist`), so open the board in KiCad manually.
 

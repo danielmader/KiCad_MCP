@@ -498,11 +498,15 @@ def resolve_footprint(footprint: str, base_dir: str | Path | None = None) -> dic
         project_dir = project_map.get(library_name)
         if project_dir and (project_dir / f"{name}.kicad_mod").is_file():
             return {"lib_path": str(project_dir), "name": name, "lib_id": raw}
+        library_found = project_dir is not None
         for directory in search_dirs:
             if directory.stem.lower() != library_name.lower():
                 continue
+            library_found = True
             if (directory / f"{name}.kicad_mod").is_file():
                 return {"lib_path": str(directory), "name": name, "lib_id": raw}
+        if library_found:
+            raise FileNotFoundError(f"footprint not found in library {library_name}: {name}")
         raise FileNotFoundError(f"footprint library not found: {library_name}")
 
     for directory in search_dirs:
