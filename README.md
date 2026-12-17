@@ -433,8 +433,10 @@ Linux, set them through environment variables in the MCP client config:
 | `KICAD_MCP_NETLIST_DIR` | keep cached netlists (`list_nets`, `trace_net`, ...) out of the project folder (all platforms) | `<schematic>-netlist.net` beside the schematic |
 
 Project symbol libraries listed in the project's `sym-lib-table` (with
-`${KIPRJMOD}`) are resolved by `sch_add_symbol` and by `get_pinout` (pass
-`project_dir`), on all platforms.
+`${KIPRJMOD}` and environment variables) are resolved by `sch_add_symbol`,
+`sch_get_symbol_pins` and `get_pinout` (pass `project_dir`), on all platforms.
+As in KiCad, a project library takes precedence over a global library with the
+same nickname.
 
 **Native packages** (`apt`/`dnf`/`zypper`): `kicad-cli` and a `python3` with
 `pcbnew` are usually on `PATH` already; only the library directories need

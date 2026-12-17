@@ -479,49 +479,6 @@ def sch_set_properties(
     return result
 
 
-def _project_symbol_libraries(sch_path: str | Path) -> list[tuple[str, Path]]:
-    """Resolve (name, path) pairs from the sym-lib-table next to a schematic."""
-    base = Path(sch_path).resolve().parent
-    table = base / "sym-lib-table"
-    libs: list[tuple[str, Path]] = []
-    if not table.is_file():
-        return libs
-    try:
-        root = sexpr.load_file(table)
-    except Exception:
-        return libs
-    for lib in sexpr.get_all(root, "lib"):
-        name = sexpr.get_value(lib, "name")
-        uri = sexpr.get_value(lib, "uri")
-        if not name or not uri:
-            continue
-        path = Path(uri.replace("${KIPRJMOD}", str(base))).expanduser()
-        if path.is_file():
-            libs.append((name, path))
-    return libs
-
-
-def _project_symbol_node(sch_path: str | Path, lib_id: str) -> dict:
-    """Load a symbol node from a project-local library (sym-lib-table)."""
-    library_name, _, name = lib_id.partition(":")
-    for lib_name, path in _project_symbol_libraries(sch_path):
-        if lib_name != library_name:
-            continue
-        root = sexpr.load_file(path)
-        node = library._resolve_symbol_node(root, name)
-        node[1] = sexpr.Quoted(lib_id)
-        return {
-            "lib_id": lib_id,
-            "library": library_name,
-            "name": name,
-            "path": str(path),
-            "node": node,
-            "properties": library._symbol_properties(node),
-            "pin_count": library._pin_count(node),
-        }
-    raise FileNotFoundError(f"symbol library not found: {library_name}")
-
-
 def _add_symbol_node(
     tree: list,
     lib_id: str,
@@ -553,13 +510,9 @@ def _add_symbol_node(
         if len(node) > 1 and str(node[1]) == lib_id:
             existing = node
             break
+    base_dir = paths.normalize_path(sch_path).parent if sch_path is not None else None
     if existing is None:
-        try:
-            data = library.get_symbol_node(lib_id)
-        except (FileNotFoundError, KeyError, ValueError):
-            if sch_path is None:
-                raise
-            data = _project_symbol_node(sch_path, lib_id)
+        data = library.get_symbol_node(lib_id, base_dir)
         lib_symbols.append(data["node"])
         lib_symbol_added = True
         embedded = data["node"]
@@ -569,7 +522,7 @@ def _add_symbol_node(
     pinout = _pinout_from_node(embedded, lib_id)
     if not pinout["pins"]:
         try:
-            pinout = library.get_pinout(lib_id)
+            pinout = library.get_pinout(lib_id, base_dir)
         except (FileNotFoundError, KeyError, ValueError):
             pass
     project_name, root_path = _project_context(tree, sch_path)
@@ -697,7 +650,7 @@ def sch_get_symbol_pins(sch_path: str | Path, ref: str) -> dict:
     ``at`` placement and its mirror flag, so they can be used directly for
     wires, labels and no-connects.
     """
-    _sch, tree = _load(sch_path)
+    sch, tree = _load(sch_path)
     symbol = _find_symbol(tree, ref)
     lib_id_node = sexpr.get_first(symbol, "lib_id")
     if not lib_id_node or len(lib_id_node) < 2:
@@ -714,7 +667,7 @@ def sch_get_symbol_pins(sch_path: str | Path, ref: str) -> dict:
     unit = int(unit_node[1]) if unit_node and len(unit_node) > 1 else 1
     pinout = _embedded_pinout(tree, lib_id)
     if pinout is None:
-        pinout = library.get_pinout(lib_id)
+        pinout = library.get_pinout(lib_id, sch.parent)
     pins = _pin_positions(pinout, x, y, rotation, mirror, unit=unit)
     return {
         "ref": ref,

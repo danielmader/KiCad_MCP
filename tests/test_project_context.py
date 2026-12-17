@@ -73,3 +73,63 @@ def test_netlist_dir_override(tmp_path, monkeypatch):
     assert out.name == "MyBoard-netlist.net"
     assert cache in out.parents
     assert sch.parent not in out.parents
+
+
+def _sym_lib_table(proj: Path, name: str, uri: str) -> None:
+    (proj / "sym-lib-table").write_text(
+        f'(sym_lib_table (version 7)\n  (lib (name "{name}")(type "KiCad")(uri "{uri}")(options "")(descr ""))\n)\n',
+        encoding="utf-8",
+    )
+
+
+def _placed_pin_count(sch: Path, lib_id: str) -> int:
+    tree = sexpr.load_file(sch)
+    lib_symbols = sexpr.get_first(tree, "lib_symbols")
+    node = next(s for s in sexpr.get_all(lib_symbols, "symbol") if str(s[1]) == lib_id)
+    return sum(len(sexpr.get_all(unit, "pin")) for unit in sexpr.get_all(node, "symbol"))
+
+
+def test_project_library_shadows_global_nickname(tmp_path, monkeypatch):
+    # KiCad: "Libraries in the project table take precedence over libraries
+    # with the same name in the global table."
+    sch = _project(tmp_path)
+    global_dir = tmp_path / "global"
+    global_dir.mkdir()
+    (global_dir / "Shared.kicad_sym").write_text(LIB, encoding="utf-8")
+    monkeypatch.setenv("KICAD_SYMBOL_DIR", str(global_dir))
+    monkeypatch.delenv("KICAD10_SYMBOL_DIR", raising=False)
+    three_pins = LIB.replace(
+        '(number "2" (effects (font (size 1.27 1.27))))))',
+        '(number "2" (effects (font (size 1.27 1.27)))))\n'
+        '    (pin passive line (at 0 5.08 270) (length 2.54) (name "C" (effects (font (size 1.27 1.27)))) (number "3" (effects (font (size 1.27 1.27))))))',
+    )
+    assert three_pins != LIB
+    (sch.parent / "libs" / "Shared.kicad_sym").write_text(three_pins, encoding="utf-8")
+    _sym_lib_table(sch.parent, "Shared", "${KIPRJMOD}/libs/Shared.kicad_sym")
+
+    sch_edit.sch_add_symbol(sch, "Shared:Thing", "U1", "Thing", 50.8, 50.8, backup=False)
+
+    assert _placed_pin_count(sch, "Shared:Thing") == 3
+
+
+def test_project_library_uri_expands_environment(tmp_path, monkeypatch):
+    sch = _project(tmp_path)
+    monkeypatch.setenv("MY_TEST_SYMBOLS", str(sch.parent / "libs"))
+    _sym_lib_table(sch.parent, "ProjLib", "${MY_TEST_SYMBOLS}/ProjLib.kicad_sym")
+
+    sch_edit.sch_add_symbol(sch, "ProjLib:Thing", "U1", "Thing", 50.8, 50.8, backup=False)
+
+    assert _placed_pin_count(sch, "ProjLib:Thing") == 2
+
+
+def test_symbol_pins_fall_back_to_project_library(tmp_path):
+    sch = _project(tmp_path)
+    sch_edit.sch_add_symbol(sch, "ProjLib:Thing", "U1", "Thing", 50.8, 50.8, backup=False)
+    tree = sexpr.load_file(sch)
+    lib_symbols = sexpr.get_first(tree, "lib_symbols")
+    del lib_symbols[1:]
+    sexpr.dump_file(tree, sch)
+
+    pins = sch_edit.sch_get_symbol_pins(sch, "U1")
+
+    assert len(pins["pins"]) == 2
