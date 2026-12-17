@@ -10,10 +10,29 @@ IC Mart, LCSC)**.
 
 Repository: https://github.com/skfine24/KiCad_MCP
 
-Current release: **v0.11.0** hardens LCSC/parametric BOM matching, adds
-project-aware validation diagnostics and silkscreen batch editing tools.
+Current release: **v0.11.1** adds Linux/Flatpak footprint and symbol library
+resolution fixes on top of v0.11.0's parametric LCSC/BOM matching, validation
+diagnostics and silkscreen/edit automation.
 Core: 38 tools, 8 resource templates, 4 prompts; full 139-tool legacy profile
 remains available.
+
+## What's new in v0.11.1
+
+- **Project symbol library precedence (#5)**: `sch_add_symbol` and
+  `sch_get_symbol_pins` resolve project `sym-lib-table` libraries before global
+  libraries with the same nickname (matching KiCad), expand environment
+  variables in library URIs, and share `library.get_symbol_node()` with
+  `get_pinout`.
+- **Flatpak footprint resolution (#6)**: `replace_footprint` and
+  `place_footprint` fall back to the KiCad Python sandbox footprint location
+  (`/app/extensions/Library/footprints`, `KICAD10_FOOTPRINT_DIR` or standard
+  system dirs) for global libraries while still failing on missing project
+  libraries. `place_footprint` with only `lib_id` expands project
+  `fp-lib-table` URIs and falls back to standard footprint directories; load
+  errors now name the tried path or missing library.
+- **Tests**: added `tests/test_project_context.py`,
+  `tests/test_footprint_sandbox.py` and `tests/test_batch_footprint_ids.py`;
+  merged tree passes **170 tests** (2 skipped).
 
 ## What's new in v0.11.0
 
@@ -268,7 +287,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
         "command": [
           "uvx",
           "--from",
-          "git+https://github.com/skfine24/KiCad_MCP.git@v0.11.0",
+          "git+https://github.com/skfine24/KiCad_MCP.git@v0.11.1",
           "kicad-mcp"
         ]
       }
@@ -279,7 +298,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
 
 Restart opencode. `uvx` builds the package from the tagged GitHub source and
 caches the environment; no local clone or virtualenv is required. Use `@main`
-instead of `@v0.11.0` to track the latest commits.
+instead of `@v0.11.1` to track the latest commits.
 
 After upgrading or adding tools, restart the MCP client (or reconnect the
 server). A running client keeps the previous process, so newly added tools such
@@ -293,14 +312,14 @@ it.
 ### Install as a tool
 
 ```powershell
-uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.11.0
+uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.11.1
 kicad-mcp
 ```
 
 ### pip
 
 ```powershell
-pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.11.0"
+pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.11.1"
 ```
 
 ### Local development
