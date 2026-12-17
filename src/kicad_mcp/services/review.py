@@ -18,8 +18,24 @@ def markdown(result: dict, stem: str) -> str:
         "",
         f"Status: **{result.get('status')}**",
         "",
-        "## Board",
     ]
+    conditions = result.get("conditions") or []
+    if conditions:
+        lines.append("## Conditions")
+        for condition in conditions:
+            detail = ", ".join(
+                f"{key}={value}"
+                for key, value in condition.items()
+                if key not in ("kind", "note") and value not in (None, [], {})
+            )
+            note = condition.get("note")
+            lines.append(
+                f"- **{condition.get('kind')}**"
+                + (f" ({detail})" if detail else "")
+                + (f" — {note}" if note else "")
+            )
+        lines.append("")
+    lines.append("## Board")
     board_summary = (result.get("board") or {}).get("summary") or {}
     lines.extend(
         [
@@ -53,6 +69,106 @@ def markdown(result: dict, stem: str) -> str:
     return "\n".join(lines)
 
 
+def _conditions(
+    board: dict,
+    schematic_result: dict | None,
+    manufacturing_result: dict | None,
+) -> list[dict]:
+    """Explain every reason the review is not a clean PASS."""
+    conditions: list[dict] = []
+    board_summary = board.get("summary") or {}
+    drc_summary = board_summary.get("drc") or {}
+    warnings = int(drc_summary.get("warning") or 0)
+    if warnings:
+        types: dict[str, int] = {}
+        warning_ids: list[dict] = []
+        for violation in (board.get("drc") or {}).get("violations") or []:
+            if str(violation.get("severity")) == "warning":
+                key = str(violation.get("type") or "unknown")
+                types[key] = types.get(key, 0) + 1
+                warning_ids.append(
+                    {
+                        "id": violation.get("id"),
+                        "type": key,
+                        "nets": violation.get("nets") or [],
+                    }
+                )
+        condition = {
+            "kind": "drc_warning",
+            "count": warnings,
+            "types": types,
+        }
+        if any(row.get("id") or row.get("nets") for row in warning_ids):
+            condition["violations"] = warning_ids
+        conditions.append(condition)
+    erc = (schematic_result or {}).get("summary", {}).get("erc") or {}
+    erc_warnings = int(erc.get("warning") or 0)
+    if erc_warnings:
+        conditions.append({"kind": "erc_warning", "count": erc_warnings})
+    isolated = int(board_summary.get("gnd_isolated_groups") or 0)
+    if isolated:
+        conditions.append(
+            {
+                "kind": "gnd_isolated_groups",
+                "count": isolated,
+                "note": "approximate island grouping; confirm in the zone inspector",
+            }
+        )
+    slivers = int(board_summary.get("copper_slivers") or 0)
+    if slivers:
+        conditions.append({"kind": "copper_slivers", "count": slivers})
+    keepout = int(board_summary.get("keepout_violations") or 0)
+    if keepout:
+        conditions.append({"kind": "keepout_violations", "count": keepout})
+    unconnected = board.get("unconnected") or {}
+    counts = unconnected.get("counts") or {}
+    pad_level = int(counts.get("pads") or 0) + int(counts.get("tracks") or 0) + int(
+        counts.get("vias") or 0
+    )
+    if pad_level:
+        conditions.append(
+            {"kind": "unconnected_pad_level", "count": pad_level}
+        )
+    zone_pairs = int(board_summary.get("unconnected_zone_pairs") or 0)
+    if zone_pairs:
+        conditions.append(
+            {
+                "kind": "unconnected_zone_pairs",
+                "count": zone_pairs,
+                "note": "zone-to-zone artifacts, no floating pad or track",
+            }
+        )
+    mechanical = board_summary.get("mechanical") or {}
+    unintended = int(mechanical.get("edge_clearance_unintended_count") or 0)
+    if unintended:
+        edge_rows = (
+            (board.get("mechanical") or {}).get("edge_clearance") or {}
+        ).get("unintended") or []
+        refs = sorted(
+            {str(row.get("ref")) for row in edge_rows if row.get("ref")}
+        )
+        condition = {
+            "kind": "edge_clearance",
+            "count": unintended,
+            "intended_overhangs": int(
+                mechanical.get("edge_clearance_intended_count") or 0
+            ),
+        }
+        if refs:
+            condition["refs"] = refs
+        conditions.append(condition)
+    if manufacturing_result and not manufacturing_result.get("ok"):
+        classification = manufacturing_result.get("classification") or {}
+        conditions.append(
+            {
+                "kind": "manufacturing",
+                "verdict": classification.get("verdict"),
+                "data_errors": classification.get("data_errors") or [],
+            }
+        )
+    return conditions
+
+
 def run(
     pcb: Path,
     schematic: Path,
@@ -77,6 +193,7 @@ def run(
             pcb,
             manufacturing_dir,
         )
+    conditions = _conditions(board, schematic_result, manufacturing_result)
     status = "PASS"
     if (
         not board.get("ok")
@@ -84,19 +201,12 @@ def run(
         or (manufacturing_result and not manufacturing_result.get("ok"))
     ):
         status = "FAIL"
-    else:
-        board_summary = board.get("summary") or {}
-        schematic_summary = (schematic_result or {}).get("summary") or {}
-        if (
-            int((board_summary.get("drc") or {}).get("warning") or 0) > 0
-            or int((schematic_summary.get("erc") or {}).get("warning") or 0) > 0
-            or board_summary.get("copper_slivers")
-            or board_summary.get("gnd_isolated_groups")
-        ):
-            status = "CONDITIONAL"
+    elif conditions:
+        status = "CONDITIONAL"
     result = {
         "ok": True,
         "status": status,
+        "conditions": conditions,
         "board": board,
         "schematic": schematic_result,
         "manufacturing": manufacturing_result,

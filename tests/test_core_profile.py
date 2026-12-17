@@ -13,6 +13,7 @@ from kicad_mcp import (  # noqa: E402
     __version__,
     board_parser,
     core_server,
+    legacy,
     paths,
     sch_parser,
 )
@@ -27,7 +28,7 @@ def test_core_system_info_and_registry():
     assert info["ok"] is True
     assert info["profile"] == "core"
     assert info["version"] == __version__
-    assert info["tool_count"] == 33
+    assert info["tool_count"] == len(legacy.CORE_TOOLS)
     assert info["autorouter"]["jar_version"] == "2.6.0"
     assert "cache" in info
 
@@ -36,7 +37,7 @@ def test_core_system_info_and_registry():
     tools = [key for key in components if str(key).startswith("tool:")]
     templates = [key for key in components if str(key).startswith("template:")]
     prompts = [key for key in components if str(key).startswith("prompt:")]
-    assert len(tools) == 33
+    assert len(tools) == len(legacy.CORE_TOOLS)
     assert len(templates) == 8
     assert len(prompts) == 4
 

@@ -102,6 +102,17 @@ def bom_enrich(
             missing_mpn.append(row.get("Refs") or row.get("Reference") or row.get("Value"))
 
     duplicate_mpns = _duplicate_mpns(rows)
+    stock_unknown = 0
+    stock_na = 0
+    for row in rows:
+        if str(row.get("Stock") or "").strip():
+            continue
+        if str(row.get("Supplier Part") or "").strip():
+            row["Stock"] = "unknown"
+            stock_unknown += 1
+        else:
+            row["Stock"] = "n/a"
+            stock_na += 1
     _write_csv(out, rows, fieldnames)
     return {
         "command": "bom_enrich",
@@ -113,6 +124,99 @@ def bom_enrich(
         "missing_mpn": missing_mpn,
         "missing_mpn_count": len(missing_mpn),
         "duplicate_mpns": duplicate_mpns,
+        "stock_unknown_count": stock_unknown,
+        "stock_na_count": stock_na,
+        "stock_note": (
+            "Stock is 'unknown' when no stock lookup ran and 'n/a' when the row "
+            "has no supplier part; both are explicit so a blank never looks like "
+            "zero stock."
+        ),
+        "revision": paths.file_revision(out),
+        "source_revision": paths.file_revision(sch),
+    }
+
+
+def _expand_designators(refs: str) -> str:
+    """Expand C27-C30 into C27,C28,C29,C30 for the JLCPCB upload."""
+    import re as _re
+
+    out: list[str] = []
+    for token in [part.strip() for part in str(refs or "").split(",") if part.strip()]:
+        match = _re.fullmatch(r"([A-Za-z]+)(\d+)-([A-Za-z]+)(\d+)", token)
+        if match and match.group(1) == match.group(3):
+            start, end = int(match.group(2)), int(match.group(4))
+            for number in range(start, end + 1):
+                out.append(f"{match.group(1)}{number}")
+        else:
+            out.append(token)
+    return ",".join(out)
+
+
+def bom_jlc(
+    schematic_path: str | Path,
+    output_path: str | Path | None = None,
+    exclude_power: bool = True,
+    exclude_dnp: bool = True,
+) -> dict:
+    """Export a JLCPCB assembly BOM (Comment / Designator / Footprint / LCSC).
+
+    Designator ranges are expanded because the JLCPCB uploader does not accept
+    ``C27-C30``, and rows without an LCSC code are reported instead of silently
+    dropping them.
+    """
+    sch = paths.normalize_path(schematic_path)
+    if not sch.is_file():
+        raise FileNotFoundError(f"schematic not found: {sch}")
+    out = (
+        paths.normalize_path(output_path)
+        if output_path
+        else sch.parent / f"{sch.stem}-bom-jlcpcb.csv"
+    )
+    out.parent.mkdir(parents=True, exist_ok=True)
+    raw = out.with_name(out.stem + ".raw.csv")
+    export = kicad_cli.export_bom(
+        sch,
+        raw,
+        exclude_power=exclude_power,
+        exclude_dnp=exclude_dnp,
+        fields=_ENRICH_FIELDS,
+        labels=_ENRICH_LABELS,
+    )
+    rows = _read_csv(raw)
+    missing: list[str] = []
+    written: list[dict] = []
+    for row in rows:
+        dnp = str(row.get("DNP") or "").strip().lower()
+        if exclude_dnp and dnp in ("1", "yes", "true", "dnp"):
+            continue
+        supplier = str(row.get("Supplier Part") or "").strip()
+        if not supplier:
+            missing.append(str(row.get("Refs") or row.get("Reference") or row.get("Value")))
+            continue
+        written.append(
+            {
+                "Comment": row.get("Value") or "",
+                "Designator": _expand_designators(row.get("Refs") or row.get("Reference") or ""),
+                "Footprint": row.get("Footprint") or "",
+                "LCSC Part #": supplier.split(",")[0].strip(),
+            }
+        )
+    _write_csv(
+        out,
+        written,
+        ["Comment", "Designator", "Footprint", "LCSC Part #"],
+    )
+    try:
+        raw.unlink()
+    except OSError:
+        pass
+    return {
+        "command": "bom_jlc",
+        "output": str(out),
+        "export": export,
+        "row_count": len(written),
+        "missing_lcsc": missing,
+        "missing_lcsc_count": len(missing),
         "revision": paths.file_revision(out),
         "source_revision": paths.file_revision(sch),
     }

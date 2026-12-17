@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import uuid
 from collections import Counter
 from datetime import datetime
@@ -91,10 +92,33 @@ def _check_items(violation: dict) -> list[dict]:
         pos = it.get("pos") or {}
         description = it.get("description")
         net_match = re.search(r"\[([^\]]+)\]", description or "")
+        layer_match = re.search(
+            r"\bon\s+([A-Za-z0-9.]+\.(?:Cu|SilkS|Mask|Paste|CrtYd|Fab))\b",
+            description or "",
+        )
+        length_match = re.search(
+            r"(?:length|\uae38\uc774)\s*([0-9.]+)\s*mm", description or ""
+        )
+        text = (description or "").lower()
+        if "pad" in text or "\ud328\ub4dc" in text:
+            kind = "pad"
+        elif "via" in text or "\ube44\uc544" in text:
+            kind = "via"
+        elif "track" in text or "\ubc30\uc120" in text:
+            kind = "track"
+        elif "zone" in text or "\uc601\uc5ed" in text:
+            kind = "zone"
+        elif "text" in text or "\ud14d\uc2a4\ud2b8" in text:
+            kind = "text"
+        else:
+            kind = "other"
         items.append(
             {
                 "description": description,
+                "kind": kind,
                 "net": net_match.group(1) if net_match else None,
+                "layer": layer_match.group(1) if layer_match else None,
+                "length_mm": float(length_match.group(1)) if length_match else None,
                 "pos_mm": [pos.get("x"), pos.get("y")] if pos else None,
                 "uuid": it.get("uuid"),
             }
@@ -237,6 +261,40 @@ def _parse_check_report(
     return result
 
 
+def _run_report(
+    argv: list[str],
+    report_path: Path,
+    command: str,
+    source: Path,
+    attempts: int = 3,
+    delay: float = 0.5,
+) -> dict:
+    """Run kicad-cli and parse the report, retrying empty/unparseable output.
+
+    kicad-cli intermittently leaves a 0-byte report or fails to write it at all;
+    a single empty result must not be reported as a clean board.
+    """
+    last: dict = {}
+    for attempt in range(1, max(1, attempts) + 1):
+        try:
+            report_path.unlink()
+        except OSError:
+            pass
+        proc = run_cli(argv)
+        parsed = _parse_check_report(
+            report_path, command, source, proc.returncode, proc.stderr
+        )
+        if "counts" in parsed:
+            parsed["attempts"] = attempt
+            return parsed
+        last = parsed
+        if attempt < attempts:
+            time.sleep(delay)
+    last["attempts"] = attempts
+    last["report_failed"] = True
+    return last
+
+
 def _filter_violations(
     violations: list[dict],
     severity: str | None,
@@ -351,8 +409,8 @@ def run_erc(
     else:
         for sev in severities.split(","):
             args.append(f"--severity-{sev.strip()}")
-    proc = run_cli([*args, str(sch)])
-    result = _parse_check_report(report, "erc", sch, proc.returncode, proc.stderr)
+    proc_args = [*args, str(sch)]
+    result = _run_report(proc_args, report, "erc", sch)
     return paginate_check_report(
         result,
         offset=offset,
@@ -395,19 +453,24 @@ def run_drc(
         args = ["pcb", "drc", "--format", "json", "-o", str(report)]
         if schematic_parity:
             args.append("--schematic-parity")
-        if severities == "all":
+        if severities == "project":
+            # kicad-cli default: errors + warnings with the project's own
+            # exclusions honoured. "--severity-all" additionally reports items
+            # the project suppresses, which is a very different count.
+            pass
+        elif severities == "all":
             args.append("--severity-all")
         else:
             for sev in severities.split(","):
                 args.append(f"--severity-{sev.strip()}")
-        proc = run_cli([*args, str(run_path)])
+        proc_args = [*args, str(run_path)]
+        result = _run_report(proc_args, report, "drc", pcb)
     finally:
         if tmp_copy is not None:
             try:
                 tmp_copy.unlink()
             except OSError:
                 pass
-    result = _parse_check_report(report, "drc", pcb, proc.returncode, proc.stderr)
     return paginate_check_report(
         result,
         offset=offset,
@@ -823,18 +886,51 @@ def render_pcb(
     output_png: str | Path | None = None,
     width: int = 1280,
     height: int = 720,
+    side: str = "top",
+    quality: str = "basic",
+    background: str | None = None,
+    zoom: float | None = None,
+    pivot: str | None = None,
+    preset: str | None = None,
+    timeout: float = 600.0,
 ) -> dict:
+    """Render a 3D view. ``side`` is top/bottom/left/right/front/back.
+
+    ``pivot`` is KiCad's ``X,Y,Z`` board-centre offset in centimetres and
+    ``zoom`` scales the camera; both are useful for a close-up review shot.
+    """
     pcb = _require_file(pcb_path, ".kicad_pcb")
-    out = paths.normalize_path(output_png) if output_png else pcb.parent / f"{pcb.stem}-render.png"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    proc = run_cli(
-        ["pcb", "render", "-o", str(out), "--width", str(width), "--height", str(height), str(pcb)],
-        timeout=300.0,
+    allowed_sides = {"top", "bottom", "left", "right", "front", "back"}
+    if side not in allowed_sides:
+        raise ValueError(f"side must be one of {sorted(allowed_sides)}")
+    out = (
+        paths.normalize_path(output_png)
+        if output_png
+        else pcb.parent / f"{pcb.stem}{'' if side == 'top' else '-' + side}-render.png"
     )
+    out.parent.mkdir(parents=True, exist_ok=True)
+    args = [
+        "pcb", "render", "-o", str(out),
+        "--width", str(int(width)),
+        "--height", str(int(height)),
+        "--side", side,
+        "--quality", quality,
+    ]
+    if background:
+        args.extend(["--background", background])
+    if zoom is not None:
+        args.extend(["--zoom", str(float(zoom))])
+    if pivot:
+        args.extend(["--pivot", str(pivot)])
+    if preset:
+        args.extend(["--preset", preset])
+    proc = run_cli([*args, str(pcb)], timeout=timeout)
     return {
         "command": "render_pcb",
+        "side": side,
         "output": str(out),
         "exists": out.is_file(),
+        "size_bytes": out.stat().st_size if out.is_file() else None,
         "returncode": proc.returncode,
         "stderr": proc.stderr or None,
         "revision": paths.file_revision(out),

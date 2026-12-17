@@ -52,6 +52,27 @@ def _copper_oz_from_stackup(stackup: list[dict] | None) -> float | None:
     return None
 
 
+def _narrowest_segments(rows: list[dict], limit: int = 10) -> list[dict]:
+    """Return the thinnest segments with coordinates.
+
+    ``min_width_mm`` alone hides where the bottleneck is; a power net can carry
+    1.0 mm for most of its length and still have 0.1 mm where the router had no
+    room.
+    """
+    ordered = sorted(rows, key=lambda row: float(row.get("width_mm") or 0.0))
+    out = []
+    for row in ordered[:limit]:
+        out.append(
+            {
+                "layer": row.get("layer") or row.get("layer_name"),
+                "width_mm": float(row.get("width_mm") or 0.0),
+                "start_mm": row.get("start_mm") or row.get("start"),
+                "end_mm": row.get("end_mm") or row.get("end"),
+            }
+        )
+    return out
+
+
 def _track_length_mm(track: dict) -> float:
     start = track.get("start_mm") or [0, 0]
     end = track.get("end_mm") or [0, 0]
@@ -384,6 +405,7 @@ def analyze_power(
             "via_count": tracks.get("via_count"),
             "min_width_mm": round(min_width, 4) if min_width else None,
             "max_width_mm": round(max(widths), 4) if widths else None,
+            "narrowest_segments": _narrowest_segments(rows, limit=10),
             "total_length_mm": round(total_length, 3),
             "required_width_mm": round(required, 4),
             "width_margin_mm": (

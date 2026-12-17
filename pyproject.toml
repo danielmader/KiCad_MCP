@@ -35,6 +35,7 @@ dev = [
 
 [project.scripts]
 kicad-mcp = "kicad_mcp.__main__:main"
+kicad-mcp-wxguard = "kicad_mcp.wxguard:main"
 
 [project.urls]
 Homepage = "https://github.com/skfine24/KiCad_MCP"

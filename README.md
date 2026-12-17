@@ -10,13 +10,127 @@ IC Mart, LCSC)**.
 
 Repository: https://github.com/skfine24/KiCad_MCP
 
-Current release: **v0.9.13** is a public-release cleanup: the sdist no longer
-ships the internal development log, project-specific references were
-genericized, and the board-specific golden fixture was replaced with an
-optional generic smoke test. Core: 33 tools, 8 resource templates, 4 prompts;
-full 139-tool legacy profile remains available.
+Current release: **v0.11.0** hardens LCSC/parametric BOM matching, adds
+project-aware validation diagnostics and silkscreen batch editing tools.
+Core: 38 tools, 8 resource templates, 4 prompts; full 139-tool legacy profile
+remains available.
 
-## What's new in v0.9.13
+## What's new in v0.11.0
+
+- **Parametric LCSC/BOM matching**: `parts_bom(orderability)` verifies component
+  family, value (SI quantity), package, tolerance, power/voltage/current
+  ratings and MPN instead of substring matches. Unverified candidates are no
+  longer returned as `selected`; each group now carries `candidate_checks` with
+  reason codes such as `category_mismatch`, `resistance_mismatch` and
+  `package_mismatch`. `verify_details=True` additionally checks the selected
+  passive part against LCSC product detail parameters (cached per code).
+- **Parametric search filters**: `parts_search` accepts `package`, `category`,
+  `resistance`, `capacitance`, `inductance`, `tolerance_pct`, `power_w`,
+  `voltage_v`, `current_a` and `mpn`; unrelated candidates are filtered out
+  before results are reported.
+- **Manual BOM overrides**: `prepare_orderable_bom` accepts
+  `selected_codes={"R7": "C..."}` to apply a reviewed LCSC code to a group and
+  reports `unused_selected_codes`.
+- **Validation diagnostics**: `board_validate` reports `project_context` and
+  `summary.warnings` when `.kicad_pro` rules are missing, accepts
+  `project_path` for validation copies, lists
+  `missing_3d_model_refs`/`footprints_without_model_refs` and model path
+  details, adds an explicit `parity` summary (including `pad_not_in_symbol`
+  classification), separates actionable GND islands/duplicate tracks from
+  cosmetic metrics, and accepts `baseline_drc_report` for a `drc_delta` report.
+- **Silkscreen/edit automation**: `board_edit` adds `move_footprint_silk`
+  (`direction="to_fab"`/`"from_fab"`) and `set_footprint_fields_style`
+  (bulk reference/value layer and visibility), plus `verify=True` returning a
+  compact `post_validation` summary after commit.
+- **Tool diagnostics**: a FastMCP middleware records every tool call (success
+  or failure, duration, error type) as JSONL in `metrics.jsonl`; pcbnew
+  subprocess timeouts return a structured `timed_out` response instead of an
+  uncaught exception.
+- **Tests**: regression coverage for previously observed LCSC mismatches
+  (`27` -> capacitor, `0.01` -> capacitor, generic fuse/switch, manual code
+  overrides), project-sidecar warnings, 3D model refs, parity classes, DRC
+  delta, silkscreen batch ops and tool error metrics.
+
+## What's new in v0.10.3
+
+- **`kicad-mcp-wxguard`**: KiCad 10 shows a modal wxWidgets debug alert for
+  deprecated pcbnew calls such as `PCB_VIA.GetWidth()` without a layer. The
+  dialog waits for a click, so an unattended run stalls indefinitely. The MCP
+  server has suppressed it for its own scripts since v0.10.2; this release adds
+  an installer for scripts you launch directly:
+
+  ```
+  kicad-mcp-wxguard --install
+  # PowerShell: $env:PYTHONPATH = "$HOME\.kicad-mcp\pysite"
+  # bash:       export PYTHONPATH="$HOME/.kicad-mcp/pysite"
+  ```
+
+  The command writes `sitecustomize.py` into that folder (override with
+  `--dir` or `KICAD_MCP_PYSITE`) and prints the `PYTHONPATH` line. `--remove`
+  deletes it and `--path` prints the location.
+
+## What's new in v0.10.2
+
+- **No more modal assert dialogs**: every pcbnew script written by
+  `pcb_edit._run_script` now starts with `import wx` / `wx.DisableAsserts()`.
+  KiCad 10 raises a wxWidgets debug alert for deprecated calls such as
+  `PCB_VIA.GetWidth()` without a layer argument; the dialog waits for a click
+  and stalls the headless runner, which looked like a hung tool. The preamble
+  suppresses the dialog while keeping the call path unchanged.
+
+## What's new in v0.10.1
+
+- **`manufacturing_release`**: `build` now refreshes the manifest and zip
+  together (`repack`) before `verify`, so a release no longer fails on a stale
+  zip hash; the zip and manifest are excluded from the manifest file list.
+- **`review_run`**: adds `conditions[]` with `kind`, `count`, warning `types`
+  and violation ids/refs, so a `CONDITIONAL`/`FAIL` verdict explains itself.
+- **DRC robustness**: an empty or unparsable kicad-cli report is retried before
+  it can become a false `0 errors`; transient failures are not cached; each
+  violation item now carries `kind`, `net`, `layer`, `length_mm` and
+  `pos_mm`. `board_validate` reports `drc_report_ok`.
+- **Board text editing**: `board_edit` accepts `add_text`, `update_text`
+  (match by uuid, text or coordinates), `delete_text` and `set_ref_visible`.
+  KiCad 10 ignores `SetVisible(False)` on board text, so hiding a text means
+  deleting it ??the tool documents and implements that path.
+- **Mechanical**: `board_validate` classifies edge-clearance items into
+  intended connector/switch overhangs and unintended violations, with
+  `edge_clearance_ignore_refs` for explicit cases.
+- **Parts**: `parts_search(code="C138714")` performs an exact LCSC lookup and
+  reports `status` (`ok`/`no_results`/`error`) with one retry;
+  `parts_bom(action="jlc")` writes the JLCPCB upload CSV with designator ranges
+  expanded; `bom_enrich` fills blank Stock cells with `unknown`/`n/a`.
+- **Rendering**: `render_pcb` accepts `side`, `quality`, `background`, `zoom`,
+  `pivot` and `preset` for review close-ups.
+- **Placement helpers**: `board_edit` accepts `place_fiducial` and
+  `add_keepout_circle`.
+- **Skill**: the KiCad skill documents the KiCad 10 SWIG rule ??never re-query
+  `GetTracks`/`GetFootprints`/`GetDrawings` after an in-process change.
+
+## What's new in v0.10.0
+
+- **New audit tools**: `board_stats` (per-layer copper usage, width and via
+  histograms, zones), `net_width_audit` (segments thinner than their net class,
+  with coordinates) and `netlist_compare` (schematic netlist vs placed pads).
+- **`sch_validate` load gate**: a schematic that kicad-cli cannot open is now
+  reported as `SCHEMATIC_LOAD_FAILED` instead of `0 errors`; invalid
+  `global_label`/`hierarchical_label` shapes are flagged.
+- **`board_validate`**: `drc_severities="project"|"all"`, `drc_ruleset`,
+  `schema_version`, and `unconnected_breakdown` separating floating pads from
+  zone-to-zone artifacts.
+- **Autorouting**: `autoroute_export_dsn`, `autoroute_import_ses`, and
+  `layer_roles` (mark an inner layer as a DSN power plane); a timeout now
+  reports the router's last output instead of a bare command dump.
+- **Manufacturing**: `manufacturing_build(verify_after_build=True)`; verify
+  distinguishes `stale_manifest` from `data_error` and groups CPL rotation
+  warnings by kind.
+- **Editing safety**: `board_edit` reports a `bounds` block so a coordinate-scale
+  mistake cannot silently place copper outside the board.
+- **Other**: `find_via(same_net_clearance_mm=...)`, `power_analyze`
+  `narrowest_segments`, and a stated reference-plane assumption in
+  `stackup_analyze`. Core tool count derives from one registry.
+
+## What's new in v0.10.0
 
 - **Public-release cleanup**: removed `log.md` from `MANIFEST.in`; the sdist
   now contains only package sources, tests and the public README.
@@ -24,7 +138,7 @@ full 139-tool legacy profile remains available.
   an optional `KICAD_GOLDEN_PCB` smoke test; no board data is shipped.
 - **Documentation cleanup**: genericized board names, component references and
   local-path examples in the README, docs and source comments.
-- **No functional changes**: the core profile remains 33 tools and the full
+- **No functional changes**: the core profile remains 38 tools and the full
   legacy profile remains 139 tools.
 
 ## What's new in v0.9.12
@@ -63,7 +177,7 @@ full 139-tool legacy profile remains available.
   positives caused by sheet-path prefixes).
 - **Fixes**: UTF-8 BOM `.kicad_pro` files are read correctly (netclasses);
   GND island/via metrics are marked approximate.
-- **Core surface**: 33 tools, 8 resources, 4 prompts; full 139-tool profile
+- **Core surface**: 38 tools, 8 resources, 4 prompts; full 139-tool profile
   remains available.
 
 ## What's new in v0.9.11
@@ -154,7 +268,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
         "command": [
           "uvx",
           "--from",
-          "git+https://github.com/skfine24/KiCad_MCP.git@v0.9.13",
+          "git+https://github.com/skfine24/KiCad_MCP.git@v0.11.0",
           "kicad-mcp"
         ]
       }
@@ -165,7 +279,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
 
 Restart opencode. `uvx` builds the package from the tagged GitHub source and
 caches the environment; no local clone or virtualenv is required. Use `@main`
-instead of `@v0.9.13` to track the latest commits.
+instead of `@v0.11.0` to track the latest commits.
 
 After upgrading or adding tools, restart the MCP client (or reconnect the
 server). A running client keeps the previous process, so newly added tools such
@@ -179,14 +293,14 @@ it.
 ### Install as a tool
 
 ```powershell
-uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.9.13
+uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.11.0
 kicad-mcp
 ```
 
 ### pip
 
 ```powershell
-pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.9.13"
+pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.11.0"
 ```
 
 ### Local development
@@ -227,12 +341,12 @@ KiCad_MCP server remains responsible for KiCad operations.
 
 ```text
 skills/
-?쒋?? general-pcb-design/SKILL.md
-?쒋?? drone-pcb-design/SKILL.md
-?쒋?? pcb-schematic-review/SKILL.md
-?쒋?? pcb-placement-review/SKILL.md
-?쒋?? pcb-routing-review/SKILL.md
-?붴?? pcb-manufacturing-review/SKILL.md
+????? general-pcb-design/SKILL.md
+????? drone-pcb-design/SKILL.md
+????? pcb-schematic-review/SKILL.md
+????? pcb-placement-review/SKILL.md
+????? pcb-routing-review/SKILL.md
+?遺??? pcb-manufacturing-review/SKILL.md
 ```
 
 ### Install the skills
@@ -403,7 +517,7 @@ committed.
 ## Core profile (recommended for agents)
 
 Set `KICAD_MCP_PROFILE=core` to expose a compact, capability-oriented surface
-(33 tools) instead of the full 139-tool legacy profile. The full profile remains
+(38 tools) instead of the full 139-tool legacy profile. The full profile remains
 available for compatibility.
 
 | Area | Tools |

@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 import time
 from pathlib import Path
 
 from .. import autoroute, paths, pcb_edit
 from ..adapters import metrics
+
+
+def _apply_layer_roles(dsn: Path, layer_roles: dict[str, str] | None) -> dict:
+    """Delegate to the canonical implementation in ``autoroute``."""
+    return autoroute.apply_layer_roles(dsn, layer_roles)
 
 
 def plan(
@@ -20,16 +26,19 @@ def plan(
     via_costs: int | None = None,
     plane_nets: list[str] | None = None,
     optimizer_patience: str | None = "balanced",
+    layer_roles: dict[str, str] | None = None,
 ) -> dict:
     pcb = paths.normalize_path(pcb_path)
     dsn = Path(tempfile.gettempdir()) / "kicad-mcp" / "autoroute-plan" / f"{pcb.stem}.dsn"
     dsn.parent.mkdir(parents=True, exist_ok=True)
     export = pcb_edit.export_dsn(pcb, dsn)
+    roles = _apply_layer_roles(dsn, layer_roles)
     design_inputs = autoroute._design_input(pcb, dsn, use_project_rules)
     return {
         "ok": True,
         "dsn": str(dsn),
         "design_inputs": design_inputs,
+        "layer_roles": roles,
         "settings": {
             "passes": int(passes),
             "use_project_rules": bool(use_project_rules),

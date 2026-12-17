@@ -474,6 +474,16 @@ def analyze_stackup(
                 "IPC-2141 microstrip/stripline; differential values use "
                 "edge-coupled closed-form approximations"
             ),
+            "reference_plane": (
+                "Every signal layer is modelled with a continuous reference "
+                "plane on the adjacent copper layer named in "
+                "layers[].reference_layers. The stackup alone cannot prove "
+                "that; check the board (board_stats / In1/In4 routing) before "
+                "trusting the impedance for an inner layer."
+            ),
+            "reference_plane_unverified_layers": [
+                model["layer"] for model in models if model.get("reference_layers")
+            ],
             "er_source": (
                 "stackup epsilon_r when present, otherwise default_er"
             ),

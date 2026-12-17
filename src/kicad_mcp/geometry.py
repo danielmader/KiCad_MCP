@@ -186,6 +186,7 @@ try:
     edge_clear = float(edge_clear)
     step = max(0.1, float(p.get("step_mm") or 0.5))
     limit = max(1, int(p.get("limit") or 20))
+    same_net_clear = float(p.get("same_net_clearance_mm") or 0.0)
     radius = diameter / 2.0
     drill_radius = drill / 2.0
 
@@ -255,6 +256,11 @@ try:
                 continue
             for via in vias:
                 if via["net"] == net:
+                    if same_net_clear > 0:
+                        gap = math.hypot(x - via["x"], y - via["y"]) - radius - via["radius"]
+                        if gap < same_net_clear:
+                            blocked = True
+                            break
                     continue
                 distance = math.hypot(x - via["x"], y - via["y"])
                 gap = distance - radius - via["radius"]
@@ -267,6 +273,13 @@ try:
                 continue
             for pad in pads:
                 if pad["net"] == net:
+                    if same_net_clear > 0:
+                        bb = pad["bbox"]
+                        dx = max(bb[0] - x, 0.0, x - bb[2])
+                        dy = max(bb[1] - y, 0.0, y - bb[3])
+                        if math.hypot(dx, dy) - radius < same_net_clear:
+                            blocked = True
+                            break
                     continue
                 bb = pad["bbox"]
                 if (x + radius + clearance > bb[0] and x - radius - clearance < bb[2]
@@ -554,8 +567,17 @@ def find_via(
     step_mm: float = 0.5,
     near_mm: list[float] | None = None,
     limit: int = 20,
+    same_net_clearance_mm: float = 0.0,
 ) -> dict:
-    """Find legal through-via positions for a net inside a region."""
+    """Find legal through-via positions for a net inside a region.
+
+    Rules applied on every copper layer: ``clearance_mm`` to other-net tracks and
+    pads, ``hole_clearance_mm`` between drilled holes, ``edge_clearance_mm`` to
+    the board edge and keepout areas honoured. Copper of the same net is ignored
+    by default, which is why a candidate can sit on top of the net's own pad
+    (via-in-pad) or next to its own via; raise ``same_net_clearance_mm`` to
+    reject those too.
+    """
     pcb = pcb_edit._require_pcb(pcb_path)
     params = {
         "net": net,
@@ -571,6 +593,7 @@ def find_via(
         "step_mm": float(step_mm),
         "near_mm": near_mm,
         "limit": int(limit),
+        "same_net_clearance_mm": float(same_net_clearance_mm),
     }
     return _payload(pcb_edit._run_on_pcb(
         _FIND_VIA_SCRIPT, pcb, params, timeout=600.0, write_back=False

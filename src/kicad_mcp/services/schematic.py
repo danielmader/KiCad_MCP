@@ -117,24 +117,80 @@ def validate(sch: Path, include_items: bool = False) -> dict:
         200 if include_items else None,
     )
     connectivity = routing_diag.validate_routing(sch, refresh=True)
+    # kicad-cli writes no report when it cannot load the schematic at all.
+    # Without this gate a corrupt file is reported as "ERC clean".
+    erc_counts = erc.get("counts")
+    load_errors = _schematic_load_errors(sch)
+    load_failed = (
+        erc_counts is None
+        or int(erc.get("returncode") or 0) != 0
+        or bool(load_errors)
+    )
     summary = {
-        "erc": erc.get("counts"),
+        "erc": erc_counts,
         "erc_summary": erc.get("summary"),
         "pins_checked": connectivity.get("pins_checked"),
         "unconnected_count": connectivity.get("unconnected_count"),
         "connectivity_note": connectivity.get("note"),
+        "load_ok": not load_failed,
     }
-    erc_errors = int((erc.get("counts") or {}).get("error") or 0)
-    ok = erc_errors == 0 and int(connectivity.get("unconnected_count") or 0) == 0
+    erc_errors = int((erc_counts or {}).get("error") or 0)
+    ok = (
+        not load_failed
+        and erc_errors == 0
+        and int(connectivity.get("unconnected_count") or 0) == 0
+    )
     metrics.record(
         "service",
         service="sch_validate",
         duration_ms=round((time.perf_counter() - started) * 1000, 2),
         ok=ok,
     )
-    return {
+    result = {
         "ok": ok,
         "summary": summary,
         "erc": erc,
         "connectivity": connectivity,
     }
+    if load_failed:
+        result["error"] = {
+            "code": "SCHEMATIC_LOAD_FAILED",
+            "hint": (
+                "kicad-cli cannot open this schematic. Run "
+                "`kicad-cli sch export netlist` to see the parser message; "
+                "common causes are invalid enum values (global_label shape) "
+                "and stray tokens."
+            ),
+            "returncode": erc.get("returncode"),
+            "stderr": erc.get("stderr"),
+            "invalid_elements": load_errors,
+        }
+    return result
+
+
+_ALLOWED_LABEL_SHAPES = {"input", "output", "bidirectional", "tri_state", "passive"}
+
+
+def _schematic_load_errors(sch: Path) -> list[dict]:
+    """Detect constructs kicad-cli refuses but the lenient parser accepts."""
+    try:
+        text = sch.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    problems: list[dict] = []
+    import re
+
+    for match in re.finditer(r"\((global_label|hierarchical_label)\b", text):
+        tail = text[match.start():match.start() + 400]
+        shape = re.search(r"\(shape\s+([\w_]+)\)", tail)
+        name = re.search(r'"(.*?)"', tail)
+        if shape and shape.group(1) not in _ALLOWED_LABEL_SHAPES:
+            problems.append(
+                {
+                    "kind": match.group(1),
+                    "name": name.group(1) if name else None,
+                    "invalid_shape": shape.group(1),
+                    "allowed": sorted(_ALLOWED_LABEL_SHAPES),
+                }
+            )
+    return problems

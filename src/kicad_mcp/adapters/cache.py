@@ -41,17 +41,30 @@ class RevisionCache:
         revision: str,
         params: Any,
         compute: Callable[[], Any],
+        cache_if: Callable[[Any], bool] | None = None,
     ) -> dict:
         key = self._key(kind, revision, params)
         path = self.root / f"{key}.json"
         if path.is_file():
             try:
                 payload = json.loads(path.read_text(encoding="utf-8"))
-                metrics.record("cache", kind=kind, hit=True, key=key)
-                return {"data": payload["data"], "cached": True, "key": key}
+                cached_data = payload["data"]
+                if cache_if is not None and not cache_if(cached_data):
+                    # Drop a previously stored transient failure.
+                    try:
+                        path.unlink()
+                    except OSError:
+                        pass
+                else:
+                    metrics.record("cache", kind=kind, hit=True, key=key)
+                    return {"data": cached_data, "cached": True, "key": key}
             except (OSError, json.JSONDecodeError, KeyError):
                 pass
         data = compute()
+        if cache_if is not None and not cache_if(data):
+            # A transient failure must not become a cached clean result.
+            metrics.record("cache", kind=kind, hit=False, key=key, stored=False)
+            return {"data": data, "cached": False, "key": key}
         try:
             payload = json.dumps(
                 {

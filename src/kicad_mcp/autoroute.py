@@ -353,6 +353,70 @@ def check_autorouter() -> dict:
 _OPTIMIZER_PATIENCE = {"balanced", "patient", "exhaustive"}
 
 
+def _run_freerouting(command: list[str], timeout_seconds: float):
+    """Run Freerouting and turn a timeout into a diagnostic error.
+
+    A bare ``subprocess.TimeoutExpired`` only prints the argument list, which
+    hides whether the router was slow or the process never started.
+    """
+    try:
+        return subprocess.run(
+            command,
+            capture_output=True,
+            check=False,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_seconds,
+        )
+    except subprocess.TimeoutExpired as exc:
+        stdout = (exc.stdout or b"")
+        stderr = (exc.stderr or b"")
+        if isinstance(stdout, bytes):
+            stdout = stdout.decode("utf-8", "replace")
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode("utf-8", "replace")
+        raise RuntimeError(
+            "Freerouting did not finish within %.0fs and was killed. "
+            "It produced no routing result, so the board is unchanged. "
+            "Try fewer passes, fewer routing layers, or a longer "
+            "timeout_seconds (last output: %s)"
+            % (float(timeout_seconds), (stderr or stdout or "none")[-400:])
+        ) from exc
+
+
+def apply_layer_roles(dsn: Path, layer_roles: dict[str, str] | None) -> dict:
+    """Rewrite DSN layer types so the router keeps plane layers free.
+
+    ``{"In1.Cu": "power"}`` turns ``(layer In1.Cu (type signal))`` into
+    ``(type power)``. Freerouting then treats the layer as a plane instead of a
+    routing layer, which is the only way to keep a solid reference plane.
+    """
+    roles = {str(key): str(value) for key, value in (layer_roles or {}).items()}
+    if not roles:
+        return {"applied": {}, "missing": []}
+    try:
+        text = dsn.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return {"applied": {}, "missing": sorted(roles), "error": str(exc)}
+    applied: dict[str, str] = {}
+    missing: list[str] = []
+    for name, role in roles.items():
+        pattern = re.compile(
+            r"(\(layer\s+" + re.escape(name) + r"\s*\n\s*)\(type\s+\w+\)"
+        )
+        text, count = pattern.subn(
+            lambda match, value=role: match.group(1) + f"(type {value})", text
+        )
+        if count:
+            applied[name] = role
+        else:
+            missing.append(name)
+    if applied:
+        dsn.write_text(text, encoding="utf-8", newline="\n")
+    return {"applied": applied, "missing": missing}
+
+
 def _design_input(pcb: Path, dsn: Path, use_project_rules: bool) -> str:
     """Build the ``-de`` value: DSN plus the KiCad project context.
 
@@ -428,6 +492,7 @@ def autoroute(
     refill: bool = True,
     disable_analytics: bool = True,
     language: str = "en",
+    layer_roles: dict[str, str] | None = None,
 ) -> dict:
     """Route a PCB with Freerouting and import the SES result.
 
@@ -474,6 +539,7 @@ def autoroute(
     result_json = ses.with_suffix(".result.json")
 
     export = pcb_edit.export_dsn(pcb, dsn)
+    roles = apply_layer_roles(dsn, layer_roles)
     design_input = _design_input(pcb, dsn, use_project_rules)
     command = [
         str(java),
@@ -487,8 +553,8 @@ def autoroute(
         design_input,
         "-do",
         str(ses),
-        f"--router.autorouter.max_passes={int(passes)}",
         f"--router.result_json={result_json}",
+        f"--router.autorouter.max_passes={int(passes)}",
     ]
     if optimizer_enabled:
         command.append("--router.optimizer.enabled=true")
@@ -537,15 +603,7 @@ def autoroute(
     if disable_analytics:
         command.append("--usage_and_diagnostic_data.disable_analytics=true")
 
-    proc = subprocess.run(
-        command,
-        capture_output=True,
-        check=False,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout_seconds,
-    )
+    proc = _run_freerouting(command, timeout_seconds)
     if proc.returncode != 0:
         raise RuntimeError(
             f"Freerouting failed with exit code {proc.returncode}: "

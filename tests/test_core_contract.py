@@ -6,7 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 sys.path.insert(0, str(Path(__file__).parent))
 
-from kicad_mcp import board_parser, core_server, sch_parser  # noqa: E402
+from kicad_mcp import board_parser, core_server, legacy, sch_parser  # noqa: E402
 from paths import PCB, SCH  # noqa: E402
 
 
@@ -24,10 +24,10 @@ def test_system_contract():
     ):
         assert key in info
     assert info["profile"] == "core"
-    assert info["tool_count"] == 33
+    assert info["tool_count"] == len(legacy.CORE_TOOLS)
 
     caps = core_server.system_capabilities()
-    assert len(caps["tools"]) == 33
+    assert len(caps["tools"]) == len(legacy.CORE_TOOLS)
     assert len(caps["resources"]) == 8
     assert len(caps["prompts"]) == 4
 
