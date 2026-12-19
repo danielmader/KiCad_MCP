@@ -10,10 +10,37 @@ IC Mart, LCSC)**.
 
 Repository: https://github.com/skfine24/KiCad_MCP
 
-Current release: **v0.11.2** hardens passive/ferrite value parsing in LCSC BOM
-matching and fixes intended edge-clearance reporting in `drc_fix_plan`.
+Current release: **v0.11.3** adds LCSC/EasyEDA footprint orientation
+cross-checking to CPL verification, auto-loads project rotation overrides, and
+adds JLCPCB via DFM checks to manufacturing review.
 Core: 38 tools, 8 resource templates, 4 prompts; full 139-tool legacy profile
 remains available.
+
+## What's new in v0.11.3
+
+- **Supplier via DFM gate**: `manufacturing_verify`, `manufacturing_release`
+  and `review_run` accept `fabricator` (default `jlcpcb`) and return a `dfm`
+  block that flags 0.20 mm drill / 0.40 mm pad vias requiring JLCPCB's paid
+  4-Wire Kelvin Test, with matching `via_uuids` and the recommended 0.45 mm
+  pad diameter. `review_run` adds a `dfm` condition while issues remain and
+  writes DFM details into its Markdown report; core `board_edit` docs list the
+  via resize helpers and `refill`.
+- **LCSC/EasyEDA CPL orientation audit**: `verify_cpl(..., check_lcsc=True,
+  bom_path=...)` (and `cpl.audit_lcsc_orientation`) fetches each SMT part's
+  LCSC/EasyEDA footprint pads and fits them against the PCB footprint in the
+  assembly preview frame. Unique orientation mismatches (for example QFN/LGA
+  pin-1 variants, switch and U.FL connector library rotations) are returned as
+  blocking `lcsc_rotation_mismatch` errors with a signed
+  `suggested_offset_deg` for the footprint's `FT Rotation Offset`. Two-pad
+  symmetric packages are reported as `ambiguous` because pad geometry cannot
+  verify polarity, and missing/unparseable EasyEDA models are reported as
+  `unverified` (for example an LCSC part with no drawn footprint).
+- **Project rotation overrides in direct CPL calls**: `export_cpl` and
+  `verify_cpl` now auto-load the project-level `rotation_overrides.json` next
+  to the PCB when `rotation_map_path` is omitted; the `verify_cpl` tool also
+  accepts an explicit `rotation_map_path`.
+- **Tests**: added parser, unique-rotation, symmetric-two-pad and BOM LCSC
+  range mapping tests in `tests/test_cpl.py`.
 
 ## What's new in v0.11.2
 
@@ -301,7 +328,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
         "command": [
           "uvx",
           "--from",
-          "git+https://github.com/skfine24/KiCad_MCP.git@v0.11.2",
+          "git+https://github.com/skfine24/KiCad_MCP.git@v0.11.3",
           "kicad-mcp"
         ]
       }
@@ -312,7 +339,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
 
 Restart opencode. `uvx` builds the package from the tagged GitHub source and
 caches the environment; no local clone or virtualenv is required. Use `@main`
-instead of `@v0.11.2` to track the latest commits.
+instead of `@v0.11.3` to track the latest commits.
 
 After upgrading or adding tools, restart the MCP client (or reconnect the
 server). A running client keeps the previous process, so newly added tools such
@@ -326,14 +353,14 @@ it.
 ### Install as a tool
 
 ```powershell
-uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.11.2
+uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.11.3
 kicad-mcp
 ```
 
 ### pip
 
 ```powershell
-pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.11.2"
+pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.11.3"
 ```
 
 ### Local development
@@ -597,7 +624,11 @@ Example configuration:
 `board_describe`/`project_describe` now return `position_mm` as floats.
 `board_validate` combines DRC, mechanical, silk, GND-island, sliver, keepout and
 duplicate-track checks; `sch_validate` combines ERC and connectivity;
-`review_run` returns PASS/CONDITIONAL/FAIL.
+`review_run` returns PASS/CONDITIONAL/FAIL. `manufacturing_verify` and
+`review_run` also run fabricator via DFM checks (`fabricator="jlcpcb"` by
+default; flags 0.20/0.40 mm vias requiring JLCPCB's paid 4-Wire Kelvin Test)
+and return a `dfm` block with issues, matching `via_uuids` and the recommended
+diameter; `review_run` adds a `dfm` condition while issues remain.
 
 ## Profile policy
 

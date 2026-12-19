@@ -453,3 +453,59 @@ def test_bom_cpl_compare_ignores_tht_refs():
     )
     assert result["missing_in_cpl"] == []
     assert result["missing_in_bom"] == []
+
+def test_easyeda_pad_parser_and_unique_rotation_fit():
+    svg = (
+        "<svg><g c_origin=\"10,20\" c_para=\"package`QFN-TEST`\">"
+        "<g c_partid=\"part_pad\" c_origin=\"10,20\" layerid=\"1\" number=\"1\"></g>"
+        "<g c_partid=\"part_pad\" c_origin=\"20,20\" layerid=\"1\" number=\"2\"></g>"
+        "<g c_partid=\"part_pad\" c_origin=\"10,30\" layerid=\"1\" number=\"3\"></g>"
+        "<g c_partid=\"part_pad\" c_origin=\"40,40\" layerid=\"4\" number=\"4\"></g>"
+        "</g></svg>"
+    )
+    pads = cpl.lcsc_orientation._parse_footprint_pads(svg)
+    assert {p["number"] for p in pads} == {"1", "2", "3"}
+    easy = [
+        {"number": "1", "x": 0.0, "y": 0.0},
+        {"number": "2", "x": 3.0, "y": 0.0},
+        {"number": "3", "x": 0.0, "y": 1.0},
+    ]
+    board = []
+    for pad in easy:
+        x, y = cpl.lcsc_orientation._rotate_ccw(pad["x"], pad["y"], 270)
+        board.append({"number": pad["number"], "x": 10 + 2.54 * x, "y": -5 + 2.54 * y})
+    fit = cpl.lcsc_orientation.fit_rotation_to_board(
+        easy, board, by_number=True
+    )
+    assert fit["ok"], fit
+    assert fit["best_angle"] == 270
+    assert fit["unique"] is True
+
+
+def test_easyeda_two_pad_geometry_is_ambiguous():
+    easy = [
+        {"number": "1", "x": 0.0, "y": 0.0},
+        {"number": "2", "x": 2.0, "y": 0.0},
+    ]
+    board = [
+        {"number": "1", "x": 10.0, "y": 5.0},
+        {"number": "2", "x": 12.0, "y": 5.0},
+    ]
+    fit = cpl.lcsc_orientation.fit_rotation_to_board(easy, board)
+    assert fit["ok"], fit
+    assert fit["unique"] is False
+    assert {item["angle"] for item in fit["candidates"]} == {0, 180}
+
+
+def test_bom_lcsc_map_expands_ranges(tmp_path):
+    bom = tmp_path / "bom.csv"
+    bom.write_text(
+        '"Refs","LCSC Part"\n"D1-D3,D6","C552879"\n"R1,R2","C25905"\n"J2",""\n',
+        encoding="utf-8",
+    )
+    mapping = cpl._read_bom_lcsc_map(bom)
+    assert mapping["D1"] == "C552879"
+    assert mapping["D3"] == "C552879"
+    assert mapping["D6"] == "C552879"
+    assert mapping["R2"] == "C25905"
+    assert "J2" not in mapping

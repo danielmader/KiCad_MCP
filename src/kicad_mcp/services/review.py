@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .. import paths
 from ..adapters import metrics
+from . import audit as audit_service
 from . import manufacturing as manufacturing_service
 from . import validation
 
@@ -66,6 +67,22 @@ def markdown(result: dict, stem: str) -> str:
                 "",
             ]
         )
+    dfm = result.get("dfm")
+    if dfm:
+        lines.extend(
+            [
+                "## DFM",
+                f"- fabricator: {dfm.get('fabricator')}",
+                f"- ok: {dfm.get('ok')}",
+            ]
+        )
+        for issue in dfm.get("issues") or []:
+            lines.append(
+                f"- {issue.get('rule')}: {issue.get('count')} x "
+                f"{issue.get('drill_mm')}/{issue.get('diameter_mm')} mm - "
+                f"{issue.get('recommendation')}"
+            )
+        lines.append("")
     return "\n".join(lines)
 
 
@@ -73,6 +90,7 @@ def _conditions(
     board: dict,
     schematic_result: dict | None,
     manufacturing_result: dict | None,
+    dfm_result: dict | None = None,
 ) -> list[dict]:
     """Explain every reason the review is not a clean PASS."""
     conditions: list[dict] = []
@@ -166,6 +184,23 @@ def _conditions(
                 "data_errors": classification.get("data_errors") or [],
             }
         )
+    if dfm_result and not dfm_result.get("ok"):
+        conditions.append(
+            {
+                "kind": "dfm",
+                "fabricator": dfm_result.get("fabricator"),
+                "issues": [
+                    {
+                        "rule": issue.get("rule"),
+                        "count": issue.get("count"),
+                        "drill_mm": issue.get("drill_mm"),
+                        "diameter_mm": issue.get("diameter_mm"),
+                        "recommendation": issue.get("recommendation"),
+                    }
+                    for issue in (dfm_result.get("issues") or [])
+                ],
+            }
+        )
     return conditions
 
 
@@ -175,6 +210,7 @@ def run(
     manufacturing_dir: str | Path | None = None,
     include_items: bool = False,
     report_dir: str | Path | None = None,
+    fabricator: str = "jlcpcb",
 ) -> dict:
     started = time.perf_counter()
     board = validation.board_validate(
@@ -192,8 +228,14 @@ def run(
         manufacturing_result = manufacturing_service.verify(
             pcb,
             manufacturing_dir,
+            fabricator=fabricator,
         )
-    conditions = _conditions(board, schematic_result, manufacturing_result)
+    dfm_result = (
+        manufacturing_result.get("dfm")
+        if manufacturing_result and manufacturing_result.get("dfm")
+        else audit_service.via_dfm_check(pcb, fabricator=fabricator)
+    )
+    conditions = _conditions(board, schematic_result, manufacturing_result, dfm_result)
     status = "PASS"
     if (
         not board.get("ok")
@@ -210,6 +252,7 @@ def run(
         "board": board,
         "schematic": schematic_result,
         "manufacturing": manufacturing_result,
+        "dfm": dfm_result,
     }
     if report_dir:
         root = paths.normalize_path(report_dir)

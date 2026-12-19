@@ -1355,6 +1355,9 @@ def verify_cpl(
     cpl_format: str = "auto",
     units: str = "mm",
     strict: bool = False,
+    check_lcsc: bool = False,
+    lcsc_timeout_s: float = 20.0,
+    rotation_map_path: str | None = None,
 ) -> dict:
     """Verify a CPL file against the PCB, BOM and optional schematic netlist.
 
@@ -1363,7 +1366,11 @@ def verify_cpl(
     CPL format is auto-detected (JLCPCB ``Designator/Mid X/Mid Y`` or KiCad
     POS ``Ref/PosX/PosY``); ``origin="auto"`` selects the aux or lower-left
     frame by best position fit.  ``no_rotation_correction`` items are
-    warnings for the assembly preview, not blocking errors.
+    warnings for the assembly preview, not blocking errors.  When
+    ``check_lcsc=True`` and ``bom_path`` is given, each SMT rotation is also
+    verified against the LCSC/EasyEDA footprint geometry; mismatches are
+    returned as blocking ``lcsc_rotation_mismatch`` errors with a suggested
+    ``FT Rotation Offset`` delta.
     """
     return cpl.verify_cpl(
         _resolve(pcb_path),
@@ -1377,6 +1384,9 @@ def verify_cpl(
         cpl_format=cpl_format,
         units=units,
         strict=strict,
+        check_lcsc=check_lcsc,
+        lcsc_timeout_s=lcsc_timeout_s,
+        rotation_map_path=_resolve(rotation_map_path) if rotation_map_path else None,
     )
 
 

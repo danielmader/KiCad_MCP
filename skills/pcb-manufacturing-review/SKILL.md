@@ -90,6 +90,16 @@ Verify:
 - Check polarity of diodes, LEDs, polarized capacitors, IC pin 1, connectors, and transistors.
 - Compare BOM and CPL designator sets for missing, extra, and duplicate entries.
 - Inspect supplier-specific rotation corrections and confirm with an assembly preview.
+- Run `verify_cpl(..., bom_path=..., check_lcsc=True)` to cross-check every SMT
+  CPL rotation against LCSC/EasyEDA footprint geometry. Treat
+  lcsc_rotation_mismatch errors as blocking and apply the reported signed
+  suggested_offset_deg to that footprint's FT Rotation Offset (or replace the
+  BOM part). Generic footprint-name rotation tables are not reliable across
+  LCSC/EasyEDA libraries (same package name can have different pin-1 corners).
+  Ambiguous two-pad symmetric footprints still need polarity/preview review;
+  lcsc_orientation_unverified parts have no usable EasyEDA footprint model.
+- Project-level rotation_overrides.json is auto-loaded by export_cpl and
+  verify_cpl when the rotation map path argument is omitted.
 - Do not assume a rotation convention without the supplier's documentation.
 
 ### 6. Mechanical and assembly outputs
@@ -119,6 +129,7 @@ Inspect live schemas before use. Export tools may write files; use only after th
 Argument notes:
 - `manufacturing_build(pcb_path=..., schematic_path=..., output_dir=..., profile=..., include_step=..., include_pdf=..., include_bom=..., include_cpl=...)`
 - `manufacturing_verify(pcb_path=..., output_dir=..., manifest_path=..., cpl_path=..., bom_path=..., schematic_path=...)`
+- `verify_cpl(pcb_path=..., cpl_path=..., bom_path=..., schematic_path=..., check_lcsc=True)`
 - `parts_bom(action="validate", path=...)`
 
 ## Release blocking conditions

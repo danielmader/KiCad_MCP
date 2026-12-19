@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .. import cpl, manufacturing, paths
 from ..adapters import metrics
+from . import audit as audit_service
 
 
 def build(
@@ -79,6 +80,7 @@ def verify(
     manifest_path: str | Path | None = None,
     cpl_path: str | Path | None = None,
     bom_path: str | Path | None = None,
+    fabricator: str = "jlcpcb",
 ) -> dict:
     pcb = paths.normalize_path(pcb_path)
     mfg = manufacturing.verify_manufacturing_output(
@@ -94,7 +96,12 @@ def verify(
             paths.normalize_path(schematic_path) if schematic_path else None,
             rotation_map_path=cpl.default_rotation_map(pcb),
         )
-    ok = bool(mfg.get("ok")) and (cpl_result is None or bool(cpl_result.get("ok")))
+    dfm_result = audit_service.via_dfm_check(pcb, fabricator=fabricator)
+    ok = (
+        bool(mfg.get("ok"))
+        and (cpl_result is None or bool(cpl_result.get("ok")))
+        and bool(dfm_result.get("ok"))
+    )
     if cpl_result is not None:
         cpl_result["warning_summary"] = _summarise_cpl_warnings(
             cpl_result.get("warnings") or []
@@ -103,6 +110,7 @@ def verify(
         "ok": ok,
         "manufacturing": mfg,
         "cpl": cpl_result,
+        "dfm": dfm_result,
         "classification": _classify_verify(mfg),
     }
 
@@ -242,6 +250,7 @@ def release(
     refill_first: bool = False,
     cpl_path: str | Path | None = None,
     bom_path: str | Path | None = None,
+    fabricator: str = "jlcpcb",
 ) -> dict:
     started = time.perf_counter()
     build_result = build(
@@ -264,6 +273,7 @@ def release(
         manifest_path=build_result.get("manifest_path"),
         cpl_path=cpl_path,
         bom_path=bom_path,
+        fabricator=fabricator,
     )
     ok = bool(build_result.get("ok")) and bool(verify_result.get("ok"))
     metrics.record(

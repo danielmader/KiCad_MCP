@@ -259,8 +259,11 @@ def board_edit(
     ``delete_board_text``, ``move_footprint_silk`` (``direction="to_fab"`` or
     ``"from_fab"``), ``set_footprint_fields_style`` (bulk reference/value
     layer/visibility), ``set_ref_visible``, ``place_fiducial`` and
-    ``add_keepout_circle``. With ``verify=True`` a compact board_validate
-    summary is returned in ``post_validation`` after commit.
+    ``add_keepout_circle``. Via helpers: ``set_via_size`` (``uuids`` or
+    ``net``, ``diameter``, ``drill`` in mm) and ``resize_via_uuid``.
+    With ``verify=True`` a compact board_validate summary is returned in
+    ``post_validation`` after commit; ``refill=True`` refills copper zones
+    after the edit.
     """
     return pcb_edit.pcb_batch(
         _resolve(pcb_path),
@@ -565,8 +568,15 @@ def manufacturing_verify(
     manifest_path: str | None = None,
     cpl_path: str | None = None,
     bom_path: str | None = None,
+    fabricator: str = "jlcpcb",
 ) -> dict:
-    """Verify a manufacturing package against its manifest and optionally CPL/BOM."""
+    """Verify a manufacturing package against its manifest, CPL/BOM and DFM rules.
+
+    Returns a ``dfm`` block with fabricator-specific via drill/pad issues (for
+    example JLCPCB 0.20/0.40 mm requiring a paid 4-Wire Kelvin Test), matching
+    via UUIDs and the recommended diameter. ``fabricator`` defaults to
+    ``"jlcpcb"``; unsupported names are reported with ``supported=false``.
+    """
     return manufacturing_service.verify(
         _resolve(pcb_path),
         _resolve(output_dir),
@@ -574,6 +584,7 @@ def manufacturing_verify(
         manifest_path=_resolve(manifest_path) if manifest_path else None,
         cpl_path=_resolve(cpl_path) if cpl_path else None,
         bom_path=_resolve(bom_path) if bom_path else None,
+        fabricator=fabricator,
     )
 
 
@@ -608,6 +619,7 @@ def manufacturing_release(
     refill_first: bool = False,
     cpl_path: str | None = None,
     bom_path: str | None = None,
+    fabricator: str = "jlcpcb",
     confirm: bool = False,
 ) -> dict:
     """Build and verify a manufacturing release package in one call."""
@@ -624,6 +636,7 @@ def manufacturing_release(
         refill_first=refill_first,
         cpl_path=_resolve(cpl_path) if cpl_path else None,
         bom_path=_resolve(bom_path) if bom_path else None,
+        fabricator=fabricator,
     )
 
 
@@ -732,8 +745,9 @@ def review_run(
     manufacturing_dir: str | None = None,
     include_items: bool = False,
     report_dir: str | None = None,
+    fabricator: str = "jlcpcb",
 ) -> dict:
-    """Run a combined board/schematic/manufacturing review and return a status."""
+    """Run a combined board/schematic/manufacturing/DFM review and return a status."""
     pcb = _resolve(pcb_path)
     sch = _resolve(schematic_path) if schematic_path else pcb.with_suffix(".kicad_sch")
     return review_service.run(
@@ -742,6 +756,7 @@ def review_run(
         manufacturing_dir=manufacturing_dir,
         include_items=include_items,
         report_dir=report_dir,
+        fabricator=fabricator,
     )
 
 

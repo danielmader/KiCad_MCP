@@ -24,7 +24,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import kicad_cli, paths, sch_parser, sexpr
+from . import kicad_cli, lcsc_orientation, paths, sch_parser, sexpr
 
 # JLCPCB rotation corrections, in the order they are tried (first match wins).
 # Values are degrees added to the KiCad rotation (after the bottom-side mirror).
@@ -590,6 +590,227 @@ def _read_bom_refs(bom_path: str | Path) -> set[str]:
     return refs
 
 
+def _read_bom_lcsc_map(bom_path: str | Path) -> dict[str, str]:
+    """Map BOM reference designators to LCSC part codes (``Cxxxx``)."""
+    bom = paths.normalize_path(bom_path)
+    if not bom.is_file():
+        raise FileNotFoundError(f"bom not found: {bom}")
+    with bom.open(newline="", encoding="utf-8-sig") as handle:
+        reader = csv.DictReader(handle)
+        keys = {str(k).strip().lower(): k for k in (reader.fieldnames or [])}
+        ref_key = None
+        for candidate in ("refs", "references", "designator", "designators", "reference", "ref"):
+            if candidate in keys:
+                ref_key = keys[candidate]
+                break
+        if ref_key is None:
+            raise ValueError("BOM has no Refs/References/Designator column")
+        lcsc_key = None
+        for candidate in ("lcsc part", "lcsc part #", "lcsc part number", "lcsc", "jlcpcb part #", "jlcpcb part"):
+            if candidate in keys:
+                lcsc_key = keys[candidate]
+                break
+        if lcsc_key is None:
+            for low, original in keys.items():
+                if "lcsc" in low and "part" in low:
+                    lcsc_key = original
+                    break
+        if lcsc_key is None:
+            return {}
+        mapping: dict[str, str] = {}
+        for row in reader:
+            code = str(row.get(lcsc_key) or "").strip().upper()
+            if not LCSC_RE.fullmatch(code):
+                continue
+            for ref in _expand_refs((row.get(ref_key) or "").strip()):
+                mapping[ref] = code
+    return mapping
+
+
+def _preview_pads(fp: Footprint, board: dict | None) -> list[dict]:
+    """PCB pad centres in the assembly-house preview frame."""
+    pads: list[dict] = []
+    for pad in fp.pads:
+        if not pad.get("number"):
+            continue
+        if pad.get("type") == "np_thru_hole":
+            continue
+        layers = pad.get("layers") or []
+        if not any(layer == "*.Cu" or layer.endswith(".Cu") for layer in layers):
+            continue
+        xy = _view_xy(fp, _pad_abs(fp, pad), board)
+        if xy is None:
+            continue
+        pads.append({"number": str(pad.get("number")), "x": xy[0], "y": xy[1]})
+    return pads
+
+
+def audit_lcsc_orientation(
+    pcb_path: str | Path,
+    cpl_path: str | Path,
+    bom_path: str | Path,
+    rotation_map_path: str | Path | None = None,
+    include_tht: bool = False,
+    timeout_s: float = 20.0,
+    rotation_tolerance_deg: float = 1.0,
+    max_rms_mm: float = 0.30,
+) -> dict:
+    """Cross-check CPL rotations against LCSC/EasyEDA footprint geometry.
+
+    JLCPCB placement orientation is based on the LCSC/EasyEDA footprint, which
+    can differ from the KiCad footprint of the same package (pin-1 at another
+    corner or a different vendor library).  For every SMT reference with an
+    LCSC code in the BOM this fetches the EasyEDA footprint pads and fits the
+    rotation that maps them onto the PCB footprint pads in the assembly
+    preview frame (bottom side mirrored in X).  A unique fit that disagrees
+    with the CPL is returned as a blocking mismatch with the suggested
+    ``FT Rotation Offset`` delta.  Symmetric two-pad footprints are reported as
+    ambiguous (geometry cannot verify polarity); fetch/parse failures are
+    reported as unverified.
+    """
+    data = _parse_pcb(pcb_path)
+    board = data["board"]
+    lcsc_map = _read_bom_lcsc_map(bom_path)
+    cpl_rows = _read_cpl(cpl_path)
+    cpl_by_ref = {row["ref"].upper(): row for row in cpl_rows["rows"]}
+    footprints = [
+        fp
+        for fp in data["footprints"]
+        if fp.reference and _is_placed(fp, include_tht)
+    ]
+    items: list[dict] = []
+    mismatches: list[dict] = []
+    ambiguous: list[dict] = []
+    unverified: list[dict] = []
+    by_code: dict[str, dict] = {}
+    for fp in sorted(footprints, key=lambda item: _ref_sort_key(item.reference or "")):
+        ref = fp.reference or ""
+        row = cpl_by_ref.get(ref.upper())
+        if row is None:
+            continue
+        code = lcsc_map.get(ref.upper())
+        if not code:
+            item = {
+                "ref": ref,
+                "lcsc": None,
+                "status": "unverified",
+                "reason": "no LCSC code in BOM",
+                "cpl_rotation": row["rotation"],
+                "layer": row["layer"],
+            }
+            items.append(item)
+            unverified.append(item)
+            continue
+        if code not in by_code:
+            by_code[code] = lcsc_orientation.fetch_easyeda_footprint(code, timeout=timeout_s)
+        lookup = by_code[code]
+        base = {
+            "ref": ref,
+            "lcsc": code,
+            "cpl_rotation": row["rotation"],
+            "layer": row["layer"],
+            "package": lookup.get("package"),
+        }
+        if not lookup.get("ok"):
+            item = {
+                **base,
+                "status": "unverified",
+                "reason": lookup.get("reason") or "EasyEDA footprint unavailable",
+            }
+            items.append(item)
+            unverified.append(item)
+            continue
+        easy_pads = lookup["pads"]
+        board_pads = _preview_pads(fp, board)
+        if len(easy_pads) != len(board_pads):
+            # Mechanical pads may have different numbering/counts; fall back
+            # to the pad numbers shared by both libraries.
+            common = {p["number"] for p in easy_pads} & {p["number"] for p in board_pads}
+            easy_filtered = [p for p in easy_pads if p["number"] in common]
+            board_filtered = [p for p in board_pads if p["number"] in common]
+            if len(easy_filtered) >= 2 and len(easy_filtered) == len(board_filtered):
+                easy_pads, board_pads = easy_filtered, board_filtered
+        number_multiset_equal = sorted(p["number"] for p in easy_pads) == sorted(
+            p["number"] for p in board_pads
+        )
+        by_number = len(easy_pads) > 2 and number_multiset_equal
+        fit = lcsc_orientation.fit_rotation_to_board(
+            easy_pads, board_pads, by_number=by_number, max_rms_mm=max_rms_mm
+        )
+        if not fit.get("ok"):
+            item = {
+                **base,
+                "status": "unverified",
+                "reason": fit.get("reason") or "geometry_fit_failed",
+                "rms_mm": fit.get("rms_mm"),
+                "easy_pad_count": len(easy_pads),
+                "board_pad_count": len(board_pads),
+            }
+            items.append(item)
+            unverified.append(item)
+            continue
+        candidates = [candidate["angle"] for candidate in fit["candidates"]]
+        matching = [
+            angle
+            for angle in candidates
+            if _rotation_delta(row["rotation"], angle) <= rotation_tolerance_deg
+        ]
+        if matching:
+            status = "ok" if len(candidates) == 1 else "ambiguous"
+            item = {
+                **base,
+                "status": status,
+                "required_rotations": candidates,
+                "rms_mm": fit["rms_mm"],
+                "candidate_rms_mm": fit["candidates"],
+            }
+            if status == "ambiguous":
+                item["note"] = (
+                    "Footprint pad geometry is symmetric; confirm pin-1/polarity "
+                    "in the assembly preview."
+                )
+                ambiguous.append(item)
+            items.append(item)
+            continue
+        closest = min(
+            candidates,
+            key=lambda angle: abs(_rotation_delta(row["rotation"], angle)),
+        )
+        suggested = ((closest - row["rotation"] + 180.0) % 360.0) - 180.0
+        item = {
+            **base,
+            "status": "mismatch",
+            "required_rotations": candidates,
+            "required_rotation": closest,
+            "delta_deg": round(suggested, 3),
+            "suggested_offset_deg": round(suggested, 3),
+            "rms_mm": fit["rms_mm"],
+            "candidate_rms_mm": fit["candidates"],
+            "note": (
+                "CPL rotation disagrees with the LCSC/EasyEDA footprint geometry; "
+                "add the suggested delta to this footprint's FT Rotation Offset "
+                "and verify in the JLCPCB assembly preview."
+            ),
+        }
+        items.append(item)
+        mismatches.append(item)
+    summary = {
+        "checked": len(items),
+        "ok": sum(1 for item in items if item["status"] == "ok"),
+        "ambiguous": len(ambiguous),
+        "mismatch": len(mismatches),
+        "unverified": len(unverified),
+    }
+    return {
+        "ok": not mismatches,
+        "summary": summary,
+        "items": items,
+        "mismatches": mismatches,
+        "ambiguous": ambiguous,
+        "unverified": unverified,
+    }
+
+
 def _read_cpl(cpl_path: str | Path, units: str = "mm") -> dict:
     cpl = paths.normalize_path(cpl_path)
     if not cpl.is_file():
@@ -774,6 +995,8 @@ def export_cpl(
     pcb = paths.normalize_path(pcb_path)
     board = data["board"]
     aux = data["aux_origin"]
+    if rotation_map_path is None:
+        rotation_map_path = default_rotation_map(pcb)
     db = load_rotation_map(rotation_map_path) + ROTATION_DB
 
     expected_by_ref: dict[str, dict] = {}
@@ -940,6 +1163,8 @@ def verify_cpl(
     units: str = "mm",
     rotation_map_path: str | Path | None = None,
     strict: bool = False,
+    check_lcsc: bool = False,
+    lcsc_timeout_s: float = 20.0,
 ) -> dict:
     """Verify a CPL file against the PCB, BOM and (optionally) the schematic.
 
@@ -947,12 +1172,16 @@ def verify_cpl(
     bottom-side mirror and the vendor correction) and layer.  The polarity
     audit reports pin-1 nets and pad-1 positions for diodes, LEDs, polarized
     capacitors, ICs and connectors; ``no_rotation_correction`` items must be
-    checked in the assembly preview.
+    checked in the assembly preview.  With ``check_lcsc=True`` and a BOM, CPL
+    rotations are also cross-checked against LCSC/EasyEDA footprint geometry
+    (see ``audit_lcsc_orientation``); mismatches become blocking errors.
     """
     data = _parse_pcb(pcb_path)
     pcb = paths.normalize_path(pcb_path)
     board = data["board"]
     aux = data["aux_origin"]
+    if rotation_map_path is None:
+        rotation_map_path = default_rotation_map(pcb)
     db = load_rotation_map(rotation_map_path) + ROTATION_DB
 
     cpl = _read_cpl(cpl_path, units=units)
@@ -1142,6 +1371,58 @@ def verify_cpl(
                 }
             )
 
+    lcsc_result = None
+    if check_lcsc:
+        if not bom_path:
+            warnings.append(
+                {
+                    "type": "lcsc_orientation_skipped",
+                    "detail": "bom_path is required for check_lcsc=True",
+                }
+            )
+        else:
+            try:
+                lcsc_result = audit_lcsc_orientation(
+                    pcb_path,
+                    cpl_path,
+                    bom_path,
+                    rotation_map_path=rotation_map_path,
+                    include_tht=include_tht,
+                    timeout_s=lcsc_timeout_s,
+                    rotation_tolerance_deg=max(1.0, rotation_tolerance_deg),
+                )
+            except Exception as exc:  # noqa: BLE001 - reported as warning
+                warnings.append(
+                    {
+                        "type": "lcsc_orientation_unavailable",
+                        "detail": str(exc),
+                    }
+                )
+            else:
+                for item in lcsc_result["mismatches"]:
+                    errors.append(
+                        {
+                            "type": "lcsc_rotation_mismatch",
+                            "ref": item["ref"],
+                            "lcsc": item.get("lcsc"),
+                            "actual": item["cpl_rotation"],
+                            "expected": item["required_rotation"],
+                            "delta_deg": item["delta_deg"],
+                            "suggested_offset_deg": item["suggested_offset_deg"],
+                            "required_rotations": item["required_rotations"],
+                            "note": item.get("note"),
+                        }
+                    )
+                for item in lcsc_result["unverified"]:
+                    warnings.append(
+                        {
+                            "type": "lcsc_orientation_unverified",
+                            "ref": item["ref"],
+                            "lcsc": item.get("lcsc"),
+                            "reason": item.get("reason"),
+                        }
+                    )
+
     summary = {
         "expected_rows": len(expected_by_ref),
         "cpl_rows": len(cpl_by_ref),
@@ -1151,6 +1432,7 @@ def verify_cpl(
         "position_errors": sum(1 for e in errors if e["type"] == "position_mismatch"),
         "rotation_errors": sum(1 for e in errors if e["type"] == "rotation_mismatch"),
         "layer_errors": sum(1 for e in errors if e["type"] == "layer_mismatch"),
+        "lcsc_rotation_errors": sum(1 for e in errors if e["type"] == "lcsc_rotation_mismatch"),
         "polarity_items": len(audit),
         "polarity_ok": sum(1 for item in audit if item.get("polarity_ok") is True),
         "polarity_fail": sum(1 for item in audit if item.get("polarity_ok") is False),
@@ -1169,6 +1451,7 @@ def verify_cpl(
         "rows": rows,
         "polarity_audit": audit,
         "bom_cpl": bom_cpl,
+        "lcsc_orientation": lcsc_result,
         "revision": {
             "pcb": paths.file_revision(pcb),
             "cpl": paths.file_revision(cpl_path),

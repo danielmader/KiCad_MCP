@@ -49,6 +49,7 @@ for tr in board.GetTracks():
                 "dia": round(MM(tr.GetFrontWidth()), 4),
                 "drill": round(MM(tr.GetDrillValue()), 4),
                 "net": tr.GetNetname(),
+                "uuid": tr.m_Uuid.AsString(),
             })
         except Exception:
             continue
@@ -207,6 +208,87 @@ def board_stats(pcb_path: str | Path) -> dict:
             "zones": len(data["zones"]),
         },
     }
+
+
+# Fabricator DFM rules checked against via (drill, pad diameter) pairs.
+# Facts are limited to documented supplier rules; keep additions sourced.
+DFM_RULES: dict[str, list[dict]] = {
+    "jlcpcb": [
+        {
+            "rule": "jlcpcb_4wire_kelvin_test",
+            "severity": "high",
+            "drill_mm": 0.20,
+            "diameter_mm": 0.40,
+            "message": (
+                "JLCPCB requires a mandatory paid 4-Wire Kelvin Test for "
+                "holes with 0.20 mm drill / 0.40 mm diameter."
+            ),
+            "recommendation": (
+                "Change the via pad diameter to 0.45 mm "
+                "(0.20 mm drill / 0.45 mm pad) to avoid the mandatory test."
+            ),
+            "recommended_diameter_mm": 0.45,
+        }
+    ],
+}
+_FABRICATOR_ALIASES = {"jlc": "jlcpcb", "jlcpcb": "jlcpcb"}
+_DFM_TOLERANCE_MM = 0.005
+
+
+def via_dfm_check(pcb_path: str | Path, fabricator: str = "jlcpcb") -> dict:
+    """Flag via drill/pad pairs that match supplier DFM rules.
+
+    Returns matching via UUIDs and sample positions so the caller can apply
+    ``board_edit`` ``set_via_size`` with the exact UUID list.
+    """
+    pcb = paths.normalize_path(pcb_path)
+    requested = str(fabricator or "jlcpcb").strip().lower()
+    fab = _FABRICATOR_ALIASES.get(requested)
+    rules = DFM_RULES.get(fab, []) if fab else []
+    data = _dump(pcb)
+    vias = data.get("vias") or []
+    via_sizes: dict[str, int] = {}
+    for via in vias:
+        key = f"{via['dia']:.2f}/{via['drill']:.2f}"
+        via_sizes[key] = via_sizes.get(key, 0) + 1
+    issues: list[dict] = []
+    for rule in rules:
+        matched = [
+            via
+            for via in vias
+            if abs(float(via.get("dia", 0.0)) - rule["diameter_mm"]) <= _DFM_TOLERANCE_MM
+            and abs(float(via.get("drill", 0.0)) - rule["drill_mm"]) <= _DFM_TOLERANCE_MM
+        ]
+        if not matched:
+            continue
+        issues.append(
+            {
+                "rule": rule["rule"],
+                "severity": rule["severity"],
+                "count": len(matched),
+                "drill_mm": rule["drill_mm"],
+                "diameter_mm": rule["diameter_mm"],
+                "message": rule["message"],
+                "recommendation": rule["recommendation"],
+                "recommended_diameter_mm": rule["recommended_diameter_mm"],
+                "via_uuids": [via.get("uuid") for via in matched if via.get("uuid")],
+                "sample_positions_mm": [
+                    [via.get("x"), via.get("y")] for via in matched[:5]
+                ],
+            }
+        )
+    result = {
+        "ok": not issues,
+        "fabricator": fab or requested,
+        "supported": fab in DFM_RULES,
+        "checked_rules": [rule["rule"] for rule in rules],
+        "via_count": len(vias),
+        "via_sizes_dia_drill_mm": dict(sorted(via_sizes.items())),
+        "issues": issues,
+    }
+    if not result["supported"]:
+        result["note"] = "no DFM rules configured for this fabricator"
+    return result
 
 
 def net_width_audit(pcb_path: str | Path, tolerance_mm: float = 0.01) -> dict:
